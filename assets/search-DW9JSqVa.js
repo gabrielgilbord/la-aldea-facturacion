@@ -1,0 +1,1 @@
+var e=e=>e.normalize(`NFD`).replace(/\p{M}/gu,``).toLocaleLowerCase(`es`);function t(t,...n){let r=e(n.join(` `));return e(t).split(/\s+/).filter(Boolean).every(e=>r.includes(e))}export{t};
