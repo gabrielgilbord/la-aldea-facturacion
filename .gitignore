@@ -1,0 +1,10 @@
+node_modules
+dist
+test-results
+playwright-report
+e2e/salida
+*.local
+
+# Skills de terceros: se reinstalan con skills-lock.json
+.claude/skills/
+.claude/settings.local.json

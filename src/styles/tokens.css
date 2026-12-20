@@ -1,0 +1,52 @@
+/* Todo lo que define el aspecto se cambia aquí. Explicación en docs/DISENO.md */
+:root {
+  --amarillo: #f5dd00;
+  --negro: #17150f;
+  --harina: #f6f5f1;
+  --papel: #ffffff;
+  --miga: #5f5b4e;
+  --rojo: #b42318;
+
+  --text: var(--negro);
+  --text-soft: var(--miga);
+  --border: #dcd9ce;
+  --border-strong: #8b8675;
+  --surface: var(--papel);
+  --surface-soft: #faf9f6;
+  --accent: var(--negro);
+  --accent-hover: #3a3628;
+  --accent-soft: #fbf2a3;
+  --pending: var(--amarillo);
+  --pending-soft: #fffbdc;
+  --pending-border: var(--negro);
+  --danger: var(--rojo);
+  --danger-soft: #fdecea;
+
+  --font-display: 'Libre Baskerville Variable', Georgia, serif;
+  --font: 'Archivo Variable', 'Segoe UI', system-ui, sans-serif;
+  --size-xs: 0.75rem;
+  --size-sm: 0.8125rem;
+  --size-md: 0.9375rem;
+  --size-lg: 1.125rem;
+  --size-xl: 1.5rem;
+  --size-2xl: 2.25rem;
+  --weight-medium: 550;
+  --weight-bold: 700;
+
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  --control: 40px;
+  --radius: 6px;
+  --radius-lg: 12px;
+  --shadow-sheet: 0 1px 2px rgb(23 21 15 / 14%), 0 10px 28px rgb(23 21 15 / 10%);
+  --shadow-float: 0 2px 6px rgb(23 21 15 / 12%), 0 12px 32px rgb(23 21 15 / 18%);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --press: 120ms;
+  --fast: 150ms;
+  --dialog: 200ms;
+  --toast: 300ms;
+
+  --z-bar: 10; --z-menu: 30; --z-toast: 60;
+  --sidebar: 232px;
+}
+@media (pointer: coarse) { :root { --control: 44px; } }

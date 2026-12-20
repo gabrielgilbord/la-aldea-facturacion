@@ -1,0 +1,39 @@
+{
+  "name": "gestor-facturacion",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "start": "npm run build && npm run preview",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@expo-google-fonts/arimo": "^0.4.3",
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource-variable/libre-baskerville": "^5.3.1",
+    "@lucide/vue": "^1.92.0",
+    "fflate": "^0.8.4",
+    "idb": "^8.0.4",
+    "jspdf": "^4.2.1",
+    "pdfjs-dist": "^6.5.438",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.47",
+    "vue-router": "^5.7.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "5.9",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.1"
+  }
+}
