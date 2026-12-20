@@ -1,4 +1,4 @@
-import { defaultSettings, emptyClient, emptyIssuer, pendingTax } from '@/domain/factories'
+import { completeSettings, defaultSettings, emptyClient, emptyIssuer, pendingTax } from '@/domain/factories'
 import { numberKey } from '@/domain/numbering'
 import { isValidDate } from '@/domain/periods'
 import type {
@@ -168,12 +168,19 @@ const readSettings = (value: unknown): Settings => {
       padding: Number.isInteger(padding) && padding >= 1 && padding <= 10 ? padding : 4,
     }
   })
-  return {
+  const fuel = raw.fuelImport && typeof raw.fuelImport === 'object' ? raw.fuelImport as Raw : {}
+  const clientIds = fuel.clientIds && typeof fuel.clientIds === 'object' ? fuel.clientIds as Raw : {}
+  // Las copias anteriores a la importación de albaranes no traen `fuelImport`: se completa.
+  return completeSettings({
     numberMode: raw.numberMode === 'manual' ? 'manual' : 'auto',
     series: defaults.series.map((base) => stored.find((item) => item.id === base.id) ?? base),
     defaultTax: readTax(raw.defaultTax), defaultClientId: textOrNull(raw.defaultClientId),
     lastBackupAt: textOrNull(raw.lastBackupAt), demo: raw.demo === true,
-  }
+    fuelImport: {
+      clientIds: { DISA: textOrNull(clientIds.DISA), SHELL: textOrNull(clientIds.SHELL) },
+      seriesId: text(fuel.seriesId),
+    },
+  })
 }
 
 /** Lanza un `BackupError` con un mensaje para el usuario si el archivo no se puede restaurar. */

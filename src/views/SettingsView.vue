@@ -76,7 +76,7 @@ const cleanSeries = () => series.map(({ startText, ...item }) => ({
 }))
 const numberingDirty = computed(() => JSON.stringify(cleanSeries()) !== JSON.stringify(data.settings.series))
 const taxDirty = computed(() => JSON.stringify(tax.value) !== JSON.stringify(data.settings.defaultTax))
-const samePrefix = computed(() => series[0]!.prefix.trim() === series[1]!.prefix.trim())
+const samePrefix = computed(() => new Set(series.map((item) => item.prefix.trim())).size < series.length)
 
 async function saveNumbering(): Promise<boolean> {
   const wrong = series.find((item) => !startValid(item.startText))
@@ -231,7 +231,7 @@ onBeforeRouteLeave(async () => {
         <form id="numeracion" class="panel panel--body form" novalidate aria-labelledby="t-numeracion" @submit.prevent="saveNumbering">
           <div><h2 id="t-numeracion">Numeración</h2><p class="soft small">Se propone el primer número libre a partir del inicial. La numeración automática se activa o desactiva en la propia factura.</p></div>
           <fieldset v-for="item in series" :key="item.id" class="series">
-            <legend class="label">{{ item.id === MAIN_SERIES ? 'Facturas' : 'Rectificativas' }}</legend>
+            <legend class="label">{{ item.id === MAIN_SERIES ? 'Facturas' : item.name }}</legend>
             <TextField v-model="item.prefix" label="Prefijo" :name="`prefix-${item.id}`" optional spellcheck="false" />
             <TextField :id="`inicio-${item.id}`" v-model="item.startText" label="Número inicial" :name="`start-${item.id}`" inputmode="numeric" :error="startValid(item.startText) ? null : 'Escribe un número mayor que 0.'" />
             <div class="field">
@@ -240,7 +240,7 @@ onBeforeRouteLeave(async () => {
             </div>
             <p class="small series__sample">Empieza en <strong class="num">{{ startValid(item.startText) ? formatNumber({ ...item, prefix: item.prefix.trim() }, Number(item.startText)) : '—' }}</strong>. Siguiente libre con lo guardado: <strong class="num">{{ data.proposeNumber(item.id) }}</strong></p>
           </fieldset>
-          <p v-if="samePrefix" class="field__warning">Las dos series usan el mismo prefijo y podrían confundirse en los documentos.</p>
+          <p v-if="samePrefix" class="field__warning">Hay series con el mismo prefijo y podrían confundirse en los documentos.</p>
           <button type="submit" class="btn btn--primary save" :disabled="!numberingDirty">Guardar numeración</button>
         </form>
 

@@ -41,6 +41,18 @@ Si prefieres mirar antes, en la pantalla inicial hay un botón para cargar datos
 
 Los importes admiten `152,40`, `152.40` y `1.234,56`. Ojo: `1.234` son mil doscientos treinta y cuatro euros.
 
+## Importar albaranes de gasolineras (DISA y Shell)
+
+En **Albaranes** conviertes fotos o PDF de albaranes en borradores de factura: uno por estación y mes.
+
+1. Elige el cliente de cada marca y la serie (por defecto **Gasolineras**, prefijo `G-`). El impuesto es el de **Ajustes → Impuesto**.
+2. Arrastra o elige los archivos: JPG, PNG, HEIC o PDF, varios a la vez. Cada página de un PDF cuenta como un albarán.
+3. Revisa lo leído. Lo dudoso o vacío sale en **rojo**; corrígelo mirando la imagen (clic para verla grande). Se avisa de imágenes repetidas, del mismo número en la misma estación y de sumas que no cuadran (litros × precio, líneas, base + impuestos, total).
+4. **Crear borradores**: cada albarán es una línea «ALBARÁN nº | total» bajo el centro con el nombre de la estación («La Aldea» para DISA, «Shell La Aldea» para Shell). Si ya hay un borrador de esa estación y mes, se añaden a él.
+5. Descarga los PDF (ZIP) y el resumen en CSV (se abre en Excel). Finaliza las facturas en **Facturas**, como siempre.
+
+**La lectura se hace en tu equipo** con OCR (Tesseract), sin enviar las imágenes a ningún sitio. Si el PDF trae texto, se usa ese texto. Las imágenes se guardan en la base del navegador junto al albarán, pero **no entran en la copia de seguridad**.
+
 ## Cómo se comporta
 
 **Borrador y finalizada.** Un borrador se edita y se elimina; su PDF lleva la palabra BORRADOR. Al finalizar, la factura queda bloqueada con una copia de los datos del emisor y del cliente, de modo que cambiarlos después no la altera.
@@ -75,13 +87,17 @@ npm run dev         servidor de desarrollo
 npm test            pruebas de cálculo, numeración, datos y PDF
 npm run test:e2e    recorrido completo en Edge, con descargas reales
 npm run build       comprobación de tipos y compilación en dist/
+npm run ocr         copia a public/ocr los archivos del OCR (lo hacen solos dev y build)
 ```
+
+En Linux, las pruebas de navegador pueden usar otro Chromium: `E2E_EXECUTABLE=/ruta/a/chromium npm run test:e2e`. Las fotos de prueba de `tests/fixtures/albaranes` son ficticias y se regeneran con `node tests/fixtures/generar-albaranes.mjs`.
 
 Tras cambiar el código, ejecuta `npm run build`: el acceso directo abre lo compilado en `dist/`.
 
 | Carpeta | Contenido |
 | --- | --- |
-| `src/domain` | Reglas sin interfaz: dinero, totales, numeración, albaranes, períodos, validación |
+| `src/domain` | Reglas sin interfaz: dinero, totales, numeración, albaranes, períodos, validación; `receipts/` lectura, revisión y agrupación de albaranes de gasolinera |
+| `src/import` | Lectura de archivos importados: OCR, texto de PDF, HEIC |
 | `src/data` | IndexedDB, copias de seguridad y datos de prueba |
 | `src/documents` | PDF: `model` (textos), `layout` (maquetación), `render` (jsPDF), ZIP y logotipo |
 | `src/stores` | Estado compartido con Pinia |

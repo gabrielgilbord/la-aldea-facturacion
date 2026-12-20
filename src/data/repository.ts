@@ -1,7 +1,9 @@
-import { defaultSettings, emptyIssuer } from '@/domain/factories'
+import type { IDBPObjectStore, StoreNames } from 'idb'
+import { completeSettings, emptyIssuer } from '@/domain/factories'
 import { nextNumber, numberKey } from '@/domain/numbering'
+import type { Receipt } from '@/domain/receipts/types'
 import type { Client, Invoice, Issuer, Logo, Series, Settings } from '@/domain/types'
-import { database, type StoredInvoice } from './db'
+import { database, type FacturacionDB, type ReceiptFile, type StoredInvoice } from './db'
 
 export class DuplicateNumberError extends Error {
   constructor(public readonly number: string) {
@@ -60,9 +62,30 @@ export async function loadAll(): Promise<Snapshot> {
   ])
   return {
     issuer: { ...emptyIssuer(), ...(issuer as Issuer | undefined) },
-    settings: { ...defaultSettings(), ...(settings as Settings | undefined) },
+    settings: completeSettings(settings as Settings | undefined),
     clients, logos, invoices: invoices.map(fromStored),
   }
+}
+
+type InvoiceStore = IDBPObjectStore<FacturacionDB, ArrayLike<StoreNames<FacturacionDB>>, 'invoices', 'readwrite'>
+
+/** Comprobaciones y numeración de `saveInvoice`, dentro de una transacción que ya existe. */
+async function putInvoice(store: InvoiceStore, invoice: Invoice, autoSeries: Series | null): Promise<StoredInvoice> {
+  const previous = await store.get(invoice.id)
+  if (previous?.status === 'issued') throw new IssuedInvoiceError()
+
+  let stored = toStored(invoice)
+  const owner = stored.numberKey ? await store.index('numberKey').getKey(stored.numberKey) : undefined
+  const taken = owner !== undefined && owner !== invoice.id
+  if (autoSeries && (taken || !stored.number)) {
+    const others = (await store.getAll()).filter((item) => item.id !== invoice.id)
+    const keys = new Set(others.flatMap((item) => item.numberKey ?? []))
+    stored = toStored({ ...stored, number: nextNumber(autoSeries, keys) })
+  } else if (taken) {
+    throw new DuplicateNumberError(stored.number)
+  }
+  await store.put(stored)
+  return stored
 }
 
 /**
@@ -71,22 +94,51 @@ export async function loadAll(): Promise<Snapshot> {
  */
 export async function saveInvoice(invoice: Invoice, autoSeries: Series | null): Promise<Invoice> {
   const tx = (await database()).transaction('invoices', 'readwrite')
-  const previous = await tx.store.get(invoice.id)
-  if (previous?.status === 'issued') throw new IssuedInvoiceError()
-
-  let stored = toStored(invoice)
-  const owner = stored.numberKey ? await tx.store.index('numberKey').getKey(stored.numberKey) : undefined
-  const taken = owner !== undefined && owner !== invoice.id
-  if (autoSeries && (taken || !stored.number)) {
-    const others = (await tx.store.getAll()).filter((item) => item.id !== invoice.id)
-    const keys = new Set(others.flatMap((item) => item.numberKey ?? []))
-    stored = toStored({ ...stored, number: nextNumber(autoSeries, keys) })
-  } else if (taken) {
-    throw new DuplicateNumberError(stored.number)
-  }
-  await tx.store.put(stored)
+  const stored = await putInvoice(tx.store, invoice, autoSeries)
   await tx.done
   return fromStored(stored)
+}
+
+/**
+ * Guarda la factura generada a partir de albaranes y marca esos albaranes como
+ * facturados en la misma transacción: o queda todo o no queda nada, así un
+ * albarán no puede acabar en dos facturas por un fallo a medias.
+ */
+export async function saveInvoiceWithReceipts(
+  invoice: Invoice, autoSeries: Series | null, receipts: Receipt[],
+): Promise<{ invoice: Invoice; receipts: Receipt[] }> {
+  const tx = (await database()).transaction(['invoices', 'receipts'], 'readwrite')
+  const stored = await putInvoice(tx.objectStore('invoices'), invoice, autoSeries)
+  const updated = receipts.map((receipt) => plain({ ...receipt, status: 'invoiced' as const, invoiceId: stored.id }))
+  for (const receipt of updated) await tx.objectStore('receipts').put(receipt)
+  await tx.done
+  return { invoice: fromStored(stored), receipts: updated }
+}
+
+export async function loadReceipts(): Promise<Receipt[]> {
+  return (await database()).getAll('receipts')
+}
+
+export type ReceiptFileInput = Omit<ReceiptFile, 'id'>
+
+/** Guarda un albarán y, si se da, su archivo original. */
+export async function saveReceipt(receipt: Receipt, file?: ReceiptFile): Promise<void> {
+  const tx = (await database()).transaction(['receipts', 'receiptFiles'], 'readwrite')
+  const operations: Promise<unknown>[] = [tx.objectStore('receipts').put(plain(receipt))]
+  if (file) operations.push(tx.objectStore('receiptFiles').put(file))
+  await Promise.all([...operations, tx.done])
+}
+
+export async function loadReceiptFile(id: string): Promise<ReceiptFile | null> {
+  return (await (await database()).get('receiptFiles', id)) ?? null
+}
+
+/** Borra un albarán que aún no está en ninguna factura, con su archivo. */
+export async function deleteReceipt(id: string): Promise<void> {
+  const tx = (await database()).transaction(['receipts', 'receiptFiles'], 'readwrite')
+  const receipt = await tx.objectStore('receipts').get(id)
+  if (receipt?.invoiceId) throw new Error('Este albarán ya está en una factura y no se puede borrar.')
+  await Promise.all([tx.objectStore('receipts').delete(id), tx.objectStore('receiptFiles').delete(id), tx.done])
 }
 
 export async function deleteDraft(id: string): Promise<void> {

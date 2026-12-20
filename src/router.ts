@@ -10,6 +10,7 @@ export const router = createRouter({
     { path: '/factura/nueva', name: 'invoice-new', component: () => import('./views/InvoiceEditorView.vue'), meta: { title: 'Nueva factura' } },
     { path: '/factura/:id/editar', name: 'invoice-edit', component: () => import('./views/InvoiceEditorView.vue'), meta: { title: 'Editar borrador' } },
     { path: '/factura/:id', name: 'invoice', component: () => import('./views/InvoiceDetailView.vue'), meta: { title: 'Factura' } },
+    { path: '/importar', name: 'import', component: () => import('./views/ImportView.vue'), meta: { title: 'Importar albaranes' } },
     { path: '/clientes', name: 'clients', component: () => import('./views/ClientsView.vue'), meta: { title: 'Clientes' } },
     { path: '/clientes/:id', name: 'client', component: () => import('./views/ClientDetailView.vue'), meta: { title: 'Cliente' } },
     { path: '/ajustes', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Ajustes' } },

@@ -8,3 +8,6 @@ e2e/salida
 # Skills de terceros: se reinstalan con skills-lock.json
 .claude/skills/
 .claude/settings.local.json
+
+# Generado por scripts/copiar-ocr.mjs
+public/ocr/

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleQuestionMark, Files, House, Plus, Settings, Users } from '@lucide/vue'
+import { CircleQuestionMark, FileUp, Files, House, Plus, Settings, Users } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import ConfirmHost from './components/ConfirmHost.vue'
@@ -16,6 +16,7 @@ const failure = ref('')
 const links = [
   { name: 'home', label: 'Inicio', icon: House, also: [] as string[] },
   { name: 'invoices', label: 'Facturas', icon: Files, also: ['invoice'] },
+  { name: 'import', label: 'Albaranes', icon: FileUp, also: [] },
   { name: 'clients', label: 'Clientes', icon: Users, also: ['client'] },
   { name: 'settings', label: 'Ajustes', icon: Settings, also: [] },
 ]
@@ -106,7 +107,7 @@ main { min-width: 0; outline: none; }
   .top img { display: block; width: 92px; height: auto; }
   .top__help { display: inline-flex; align-items: center; gap: var(--s1); min-height: 44px; color: var(--negro); }
   .tabs {
-    position: fixed; z-index: calc(var(--z-bar) + 1); inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); height: calc(60px + env(safe-area-inset-bottom));
+    position: fixed; z-index: calc(var(--z-bar) + 1); inset: auto 0 0; display: grid; grid-template-columns: repeat(6, 1fr); height: calc(60px + env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom); background: var(--surface); border-top: 1.5px solid var(--negro);
   }
   .tab { display: grid; place-content: center; justify-items: center; gap: 2px; font-size: var(--size-xs); color: var(--text-soft); text-decoration: none; }

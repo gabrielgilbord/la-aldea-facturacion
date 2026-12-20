@@ -6,6 +6,7 @@ import { brandLogo } from '@/documents/brand'
 import { defaultSettings, emptyIssuer } from '@/domain/factories'
 import { nowIso } from '@/domain/ids'
 import { nextNumber, numberKey } from '@/domain/numbering'
+import type { Receipt } from '@/domain/receipts/types'
 import type { Client, ClientSnapshot, Invoice, Issuer, Logo, Series, Settings } from '@/domain/types'
 import { MAIN_SERIES } from '@/domain/types'
 
@@ -85,6 +86,15 @@ export const useDataStore = defineStore('data', () => {
     return saved
   }
 
+  /** Factura creada desde albaranes: se guarda junto con los albaranes que quedan facturados. */
+  async function saveImportedInvoice(invoice: Invoice, receipts: Receipt[]) {
+    const auto = invoice.numberMode === 'auto' ? seriesById(invoice.seriesId) : null
+    const result = await repository.saveInvoiceWithReceipts({ ...invoice, updatedAt: nowIso() }, auto, receipts)
+    invoices.value = [...invoices.value.filter((item) => item.id !== result.invoice.id), result.invoice]
+    announce()
+    return result
+  }
+
   async function deleteDraft(id: string): Promise<void> {
     await repository.deleteDraft(id)
     invoices.value = invoices.value.filter((invoice) => invoice.id !== id)
@@ -139,6 +149,6 @@ export const useDataStore = defineStore('data', () => {
   return {
     ready, issuer, settings, clients, invoices, logos, clientById, invoiceById, drafts, issued,
     rectifiedBy, defaultClient, load, seriesById, proposeNumber, numberOwner, clientOf,
-    saveInvoice, deleteDraft, saveClient, deleteClient, saveIssuer, saveSettings, exportBackup, replaceData,
+    saveInvoice, saveImportedInvoice, deleteDraft, saveClient, deleteClient, saveIssuer, saveSettings, exportBackup, replaceData,
   }
 })

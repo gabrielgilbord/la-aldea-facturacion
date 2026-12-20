@@ -94,3 +94,6 @@ textarea.input { min-height: 76px; resize: vertical; line-height: 1.45; }
 .tag--draft { background: var(--pending); border-color: var(--negro); }
 .tag--issued { background: var(--surface); border-color: var(--accent); color: var(--accent); }
 .tag--rectified { background: #e9e6dc; color: var(--text-soft); }
+
+/* Campo que la extracción no tiene claro: hay que mirarlo antes de facturar. */
+.input--doubtful { border-color: var(--danger); background: var(--danger-soft); }

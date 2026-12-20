@@ -3,7 +3,7 @@ import { newLine, newSection } from './lines'
 import { today } from './periods'
 import { isEmptyLine } from './totals'
 import {
-  MAIN_SERIES, RECTIFYING_SERIES,
+  FUEL_SERIES, MAIN_SERIES, RECTIFYING_SERIES,
   type Client, type ClientSnapshot, type Invoice, type Issuer, type Settings, type TaxConfig,
 } from './types'
 
@@ -24,12 +24,34 @@ export const defaultSettings = (): Settings => ({
   series: [
     { id: MAIN_SERIES, name: 'General', prefix: '', padding: 4, start: 1 },
     { id: RECTIFYING_SERIES, name: 'Rectificativas', prefix: 'R-', padding: 4, start: 1 },
+    { id: FUEL_SERIES, name: 'Gasolineras', prefix: 'G-', padding: 4, start: 1 },
   ],
+  fuelImport: { clientIds: { DISA: null, SHELL: null }, seriesId: FUEL_SERIES },
   defaultTax: pendingTax(),
   defaultClientId: null,
   lastBackupAt: null,
   demo: false,
 })
+
+/**
+ * Completa la configuración guardada con lo que ha ido apareciendo en versiones
+ * posteriores (series nuevas, importación de albaranes) sin tocar lo que ya había.
+ */
+export function completeSettings(stored: Partial<Settings> | undefined): Settings {
+  const defaults = defaultSettings()
+  const series = defaults.series.map((base) => stored?.series?.find((item) => item.id === base.id) ?? base)
+  const fuel = stored?.fuelImport
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : null)
+  return {
+    ...defaults,
+    ...stored,
+    series,
+    fuelImport: {
+      clientIds: { DISA: text(fuel?.clientIds?.DISA), SHELL: text(fuel?.clientIds?.SHELL) },
+      seriesId: series.some((item) => item.id === fuel?.seriesId) ? fuel!.seriesId : FUEL_SERIES,
+    },
+  }
+}
 
 export const emptyClient = (): Client => ({
   id: newId(), name: '', taxId: '', address: '', postalCode: '', city: '', province: '',

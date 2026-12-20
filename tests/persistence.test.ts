@@ -45,7 +45,7 @@ describe('facturas guardadas', () => {
 
 describe('copia de seguridad', () => {
   const sample = () => ({
-    issuer: testIssuer(), settings: { ...defaultSettings(), series: [series, defaultSettings().series[1]!] },
+    issuer: testIssuer(), settings: { ...defaultSettings(), series: [series, ...defaultSettings().series.slice(1)] },
     clients: [testClient()],
     logos: [{ id: 'l', dataUrl: 'data:image/jpeg;base64,AAAA', width: 10, height: 5 }],
     invoices: [testInvoice([['1', 15240]], { number: '0520', status: 'issued', issuer: testIssuer() }), testInvoice([['2', null]])],
@@ -66,6 +66,14 @@ describe('copia de seguridad', () => {
     ['sin facturas', serializeBackup(sample(), '').replace('"invoices"', '"otra"')],
     ['imagen sospechosa', serializeBackup(sample(), '').replace('data:image/jpeg', 'data:text/html')],
   ])('rechaza: %s', (_name, content) => expect(() => parseBackup(content)).toThrow(/copia/))
+  it('completa una copia anterior a la importación de albaranes', () => {
+    const old = sample()
+    const { fuelImport: _ignored, ...settings } = { ...old.settings, series: old.settings.series.slice(0, 2) }
+    const { snapshot } = parseBackup(serializeBackup({ ...old, settings: settings as typeof old.settings }, ''))
+    expect(snapshot.settings.series.map((item) => item.id)).toEqual(['general', 'rectificativas', 'gasolineras'])
+    expect(snapshot.settings.series[0]!.start).toBe(520)
+    expect(snapshot.settings.fuelImport).toEqual({ clientIds: { DISA: null, SHELL: null }, seriesId: 'gasolineras' })
+  })
   it('rechaza números repetidos', () => {
     const data = sample()
     data.invoices.push(testInvoice([], { number: '520' }))

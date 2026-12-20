@@ -135,7 +135,16 @@ export interface Series {
   start: number
 }
 
+/** Importación de albaranes de gasolineras. */
+export interface FuelImportSettings {
+  /** Cliente al que se factura cada marca. Puede ser el mismo para las dos. */
+  clientIds: { DISA: string | null; SHELL: string | null }
+  /** Serie de las facturas que se generan. */
+  seriesId: string
+}
+
 export interface Settings {
+  fuelImport: FuelImportSettings
   numberMode: NumberMode
   series: Series[]
   defaultTax: TaxConfig
@@ -146,3 +155,4 @@ export interface Settings {
 
 export const MAIN_SERIES = 'general'
 export const RECTIFYING_SERIES = 'rectificativas'
+export const FUEL_SERIES = 'gasolineras'
