@@ -80,7 +80,7 @@ describe('lectura de albaranes con OCR', () => {
       base: 6007, total: 6007, taxes: [{ label: 'IGIC', rate: 0, amount: 0 }],
     })
     expect(data.lines).toEqual([expect.objectContaining({ product: 'GASOLEO A', litres: 45200, unitPrice: 1329, amount: 6007 })])
-    expect(stationDisplayName('DISA', data.station)).toBe('La Aldea')
+    expect(stationDisplayName('DISA', data.station)).toBe('LA ALDEA')
     expect(receiptIssues(data, '2026-12-20')).toEqual([])
     expect([...doubtfulFields(data)]).toEqual([])
   })
@@ -91,7 +91,7 @@ describe('lectura de albaranes con OCR', () => {
       number: 'S-55817', date: '2026-11-12', brand: 'SHELL', plate: '5678-XYZ', base: 4377, total: 4377,
     })
     expect(data.lines[0]).toMatchObject({ product: 'SIN PLOMO 95', litres: 30000, unitPrice: 1459, amount: 4377 })
-    expect(stationDisplayName('SHELL', data.station)).toBe('Shell La Aldea')
+    expect(stationDisplayName('SHELL', data.station)).toBe('SHELL LA ALDEA')
     // El OCR lee bien «S-55817» pero con poca seguridad: se pide revisarlo, sin bloquear.
     expect(doubtfulFields(data).has('number')).toBe(data.confidence.number < 85)
     expect(receiptIssues(data, '2026-12-20')).toEqual([])
@@ -132,11 +132,11 @@ describe('facturas por estación y mes', () => {
     expect(receiptIssues(bad.data, '2026-12-20')).toEqual([])
     const plans = planInvoices([shell, bad, disa], { settings: settings(), clients, invoices: [], storedReceipts: [] })
 
-    expect(plans.map((plan) => plan.stationName)).toEqual(['La Aldea', 'Shell La Aldea'])
+    expect(plans.map((plan) => plan.stationName)).toEqual(['LA ALDEA', 'SHELL LA ALDEA'])
     const [aldea, shellAldea] = plans as [typeof plans[0], typeof plans[0]]
 
     expect(aldea.invoice.sections).toHaveLength(1)
-    expect(aldea.invoice.sections[0]!.center).toBe('La Aldea')
+    expect(aldea.invoice.sections[0]!.center).toBe('LA ALDEA')
     expect(aldea.invoice.sections[0]!.lines.map((line) => [lineLabel(line.ref), line.amount]))
       .toEqual([['ALBARÁN 104233', 6007], ['ALBARÁN 104251', 6924]])
     expect(aldea.invoice.clientId).toBe(disaClient.id)
@@ -144,7 +144,7 @@ describe('facturas por estación y mes', () => {
     expect(aldea.invoice.date).toBe('2026-11-30')
     expect(aldea.totals).toMatchObject({ subtotal: 12931, tax: 0, total: 12931, lineCount: 2 })
 
-    expect(shellAldea.invoice.sections[0]!.center).toBe('Shell La Aldea')
+    expect(shellAldea.invoice.sections[0]!.center).toBe('SHELL LA ALDEA')
     expect(shellAldea.invoice.clientId).toBe(shellClient.id)
     expect(shellAldea.totals.total).toBe(4377)
 
@@ -163,7 +163,7 @@ describe('facturas por estación y mes', () => {
     const { disa } = batch()
     const december = receipt(correct(disa.data, { number: '104900', date: '2026-12-02' }))
     const plans = planInvoices([disa, december], { settings: settings(), clients, invoices: [], storedReceipts: [] })
-    expect(plans.map((plan) => [plan.stationName, plan.month])).toEqual([['La Aldea', '2026-11'], ['La Aldea', '2026-12']])
+    expect(plans.map((plan) => [plan.stationName, plan.month])).toEqual([['LA ALDEA', '2026-11'], ['LA ALDEA', '2026-12']])
   })
 
   it('añade al borrador del mismo mes de una importación anterior en vez de crear otra factura', () => {
@@ -204,7 +204,7 @@ describe('facturas por estación y mes', () => {
     const csv = batchCsv(plans, saved)
     expect(csv.startsWith('\uFEFF')).toBe(true)
     const rows = csv.trim().split('\r\n')
-    expect(rows).toContain('G-0001;30/11/2026;Cliente DISA (PRUEBA);DISA;La Aldea;104233;03/11/2026;1234-ABC;GASOLEO A;45,20;1,329;60,07;60,07;0,00;60,07')
+    expect(rows).toContain('G-0001;30/11/2026;Cliente DISA (PRUEBA);DISA;LA ALDEA;104233;03/11/2026;1234-ABC;GASOLEO A;45,20;1,329;60,07;60,07;0,00;60,07')
     expect(rows.at(-1)).toBe('TOTAL LOTE;2 facturas;;3 albaranes nuevos;;;173,08')
   })
 })
@@ -213,9 +213,13 @@ describe('nombres de estación', () => {
   it('la misma estación escrita de formas distintas es una sola', () => {
     const variants = ['ESTACION DE SERVICIO LA ALDEA', 'E.S. DISA La Aldea', 'Estación de Servicio  la aldéa', 'DISA - LA ALDEA']
     expect(new Set(variants.map((name) => stationId('DISA', name)))).toEqual(new Set(['DISA::LA ALDEA']))
-    expect(variants.map((name) => stationDisplayName('DISA', name))).toEqual(['La Aldea', 'La Aldea', 'La Aldéa', 'La Aldea'])
-    expect(stationDisplayName('SHELL', 'E.S. SHELL LA ALDEA')).toBe('Shell La Aldea')
-    expect(stationDisplayName('DISA', 'Estación de Servicio San Nicolás de Tolentino')).toBe('San Nicolás de Tolentino')
+    expect(variants.map((name) => stationDisplayName('DISA', name))).toEqual(['LA ALDEA', 'LA ALDEA', 'LA ALDÉA', 'LA ALDEA'])
+    expect(stationDisplayName('SHELL', 'E.S. SHELL LA ALDEA')).toBe('SHELL LA ALDEA')
+    // Los dos ejemplos de factura reales: 06123 (DISA) y 06124 (Shell).
+    expect(stationDisplayName('DISA', 'E.S. DISA Tamaraceite')).toBe('TAMARACEITE')
+    expect(stationDisplayName('SHELL', 'Shell Gáldar')).toBe('SHELL GÁLDAR')
+    expect(stationDisplayName('SHELL', 'ESTACION DE SERVICIO SHELL GALDAR')).toBe('SHELL GALDAR')
+    expect(stationDisplayName('DISA', 'Estación de Servicio San Nicolás de Tolentino')).toBe('SAN NICOLÁS DE TOLENTINO')
     expect(stationKey('Agüimes')).toBe(stationKey('AGUIMES'))
   })
 
@@ -228,7 +232,7 @@ describe('nombres de estación', () => {
     const plain = receipt({ ...base, number: '1', date: '2026-11-01', station: 'E.S. AGUIMES', total: 100 })
     const accented = receipt({ ...base, number: '2', date: '2026-11-02', station: 'Agüimes', total: 100 })
     const [plan] = planInvoices([plain, accented], { settings: settings(), clients, invoices: [], storedReceipts: [] })
-    expect(plan!.stationName).toBe('Agüimes')
+    expect(plan!.stationName).toBe('AGÜIMES')
   })
 })
 

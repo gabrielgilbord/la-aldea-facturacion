@@ -62,12 +62,13 @@ export function cleanStationName(name: string): string {
 
 /**
  * Nombre de la estación tal como va en la factura.
- * DISA: solo el nombre («La Aldea»). Shell: «Shell» y el nombre («Shell La Aldea»).
+ * DISA: solo el nombre («TAMARACEITE»). Shell: «SHELL» y el nombre («SHELL GÁLDAR»).
+ * En mayúsculas y con tildes, como en las facturas de M La Aldea.
  */
 export function stationDisplayName(brand: Brand, name: string): string {
   const clean = cleanStationName(name)
-  if (brand === 'SHELL') return clean ? `${BRAND_NAMES.SHELL} ${clean}` : BRAND_NAMES.SHELL
-  return clean
+  const shown = brand === 'SHELL' ? (clean ? `${BRAND_NAMES.SHELL} ${clean}` : BRAND_NAMES.SHELL) : clean
+  return shown.toLocaleUpperCase('es-ES')
 }
 
 /** Identifica la estación: la misma con otra grafía da la misma clave; otra marca, otra estación. */

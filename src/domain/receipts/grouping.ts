@@ -9,7 +9,7 @@ import type { Brand, Receipt } from './types'
 export interface InvoicePlan {
   key: string
   brand: Brand
-  /** Nombre que se imprime en la columna de centro («La Aldea», «Shell La Aldea»). */
+  /** Nombre que se imprime en la columna de centro («TAMARACEITE», «SHELL GÁLDAR»). */
   stationName: string
   /** AAAA-MM */
   month: string

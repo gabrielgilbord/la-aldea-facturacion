@@ -48,7 +48,7 @@ En **Albaranes** conviertes fotos o PDF de albaranes en borradores de factura: u
 1. Elige el cliente de cada marca y la serie (por defecto **Gasolineras**, prefijo `G-`). El impuesto es el de **Ajustes → Impuesto**.
 2. Arrastra o elige los archivos: JPG, PNG, HEIC o PDF, varios a la vez. Cada página de un PDF cuenta como un albarán.
 3. Revisa lo leído. Lo dudoso o vacío sale en **rojo**; corrígelo mirando la imagen (clic para verla grande). Se avisa de imágenes repetidas, del mismo número en la misma estación y de sumas que no cuadran (litros × precio, líneas, base + impuestos, total).
-4. **Crear borradores**: cada albarán es una línea «ALBARÁN nº | total» bajo el centro con el nombre de la estación («La Aldea» para DISA, «Shell La Aldea» para Shell). Si ya hay un borrador de esa estación y mes, se añaden a él.
+4. **Crear borradores**: cada albarán es una línea «ALBARÁN nº | total» bajo el centro con el nombre de la estación en mayúsculas («TAMARACEITE» para DISA, «SHELL GÁLDAR» para Shell). Si ya hay un borrador de esa estación y mes, se añaden a él.
 5. Descarga los PDF (ZIP) y el resumen en CSV (se abre en Excel). Finaliza las facturas en **Facturas**, como siempre.
 
 **La lectura se hace en tu equipo** con OCR (Tesseract), sin enviar las imágenes a ningún sitio. Si el PDF trae texto, se usa ese texto. Las imágenes se guardan en la base del navegador junto al albarán, pero **no entran en la copia de seguridad**.
