@@ -80,4 +80,13 @@ describe('base de datos con albaranes', () => {
     expect(await repository.loadReceiptFile('c')).toBeNull()
     expect((await repository.loadReceipts()).some((item) => item.id === 'c')).toBe(false)
   })
+  it('al borrar el borrador, sus albaranes se liberan para poder subirlos otra vez', async () => {
+    const draft = testInvoice([['5', 500]], { seriesId: 'gasolineras' })
+    const series = completeSettings(undefined).series.find((item) => item.id === 'gasolineras')!
+    const saved = await repository.saveInvoiceWithReceipts(draft, series, [receipt('d', '5')])
+    await repository.deleteDraft(saved.invoice.id)
+    const stored = await repository.loadReceipts()
+    expect(stored.find((item) => item.id === 'd')).toMatchObject({ status: 'discarded', invoiceId: null })
+    expect(stored.find((item) => item.id === 'a')).toMatchObject({ status: 'invoiced' })
+  })
 })

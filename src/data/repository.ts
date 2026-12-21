@@ -176,10 +176,20 @@ export async function deleteReceipt(id: string): Promise<void> {
   await Promise.all([tx.objectStore('receipts').delete(id), tx.objectStore('receiptFiles').delete(id), tx.done])
 }
 
+/**
+ * Borra un borrador. Sus albaranes importados quedan descartados: así se pueden
+ * volver a subir y no cuentan como «ya facturados».
+ */
 export async function deleteDraft(id: string): Promise<void> {
-  const tx = (await database()).transaction('invoices', 'readwrite')
-  if ((await tx.store.get(id))?.status === 'issued') throw new IssuedInvoiceError()
-  await tx.store.delete(id)
+  const tx = (await database()).transaction(['invoices', 'receipts'], 'readwrite')
+  const invoices = tx.objectStore('invoices')
+  if ((await invoices.get(id))?.status === 'issued') throw new IssuedInvoiceError()
+  const receipts = tx.objectStore('receipts')
+  const updatedAt = nowIso()
+  for (const receipt of await receipts.getAll()) {
+    if (receipt.invoiceId === id) await receipts.put({ ...receipt, status: 'discarded', invoiceId: null, updatedAt })
+  }
+  await invoices.delete(id)
   await tx.done
 }
 
