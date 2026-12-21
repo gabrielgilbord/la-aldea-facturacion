@@ -19,7 +19,7 @@ for (const size of sizes) {
       const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa', 'best-practice']).analyze()
       expect.soft(violations.map((item) => `${item.id}: ${item.nodes.slice(0, 3).map((node) => node.html.slice(0, 160)).join(' | ')}`), name).toEqual([])
     }
-    await page.goto('/')
+    await page.goto('/#/?ejemplo')
     await check('0-bienvenida')
     await page.getByRole('button', { name: 'Probar con datos ficticios' }).click()
     await expect(page.getByText('Datos de prueba cargados')).toBeVisible()

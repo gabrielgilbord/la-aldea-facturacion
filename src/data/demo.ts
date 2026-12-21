@@ -33,6 +33,7 @@ export function demoData(today: string): Snapshot {
   ]
   const settings = defaultSettings()
   settings.demo = true
+  settings.business = true
   settings.defaultClientId = clients[0]!.id
   settings.defaultTax = { ...settings.defaultTax, mode: 'amount', amount: 0 }
   settings.series[0]!.start = 101

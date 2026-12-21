@@ -1,5 +1,7 @@
 import type { IDBPObjectStore, StoreNames } from 'idb'
-import { completeSettings, emptyIssuer } from '@/domain/factories'
+import { BUSINESS_CLIENT_ID, BUSINESS_ISSUER, businessClient, withBusinessSettings } from '@/domain/business'
+import { completeSettings, defaultSettings, emptyIssuer } from '@/domain/factories'
+import { nowIso } from '@/domain/ids'
 import { nextNumber, numberKey } from '@/domain/numbering'
 import type { Receipt } from '@/domain/receipts/types'
 import type { Client, Invoice, Issuer, Logo, Series, Settings } from '@/domain/types'
@@ -65,6 +67,39 @@ export async function loadAll(): Promise<Snapshot> {
     settings: completeSettings(settings as Settings | undefined),
     clients, logos, invoices: invoices.map(fromStored),
   }
+}
+
+/**
+ * Pone los datos fijos de M La Aldea la primera vez (o tras borrarlo todo) y
+ * sustituye los datos de prueba de versiones anteriores. Solo rellena lo que
+ * falta: lo que el usuario haya escrito se respeta. Se hace una vez por navegador.
+ */
+export async function ensureBusinessData(): Promise<void> {
+  const tx = (await database()).transaction(['config', 'clients', 'invoices'], 'readwrite')
+  const config = tx.objectStore('config')
+  const stored = (await config.get('settings')) as Settings | undefined
+  if (stored?.business) return tx.done
+
+  const clients = tx.objectStore('clients')
+  const invoices = tx.objectStore('invoices')
+  const now = nowIso()
+  if (stored?.demo) {
+    // Todo lo de prueba es ficticio: se cambia por los datos reales.
+    await Promise.all([clients.clear(), invoices.clear()])
+  }
+  const issuer = (await config.get('issuer')) as Issuer | undefined
+  if (stored?.demo || !issuer?.name.trim()) await config.put({ ...BUSINESS_ISSUER }, 'issuer')
+
+  const existing = (await clients.getAll()) as Client[]
+  const client = existing.find((item) => item.id === BUSINESS_CLIENT_ID)
+    ?? existing.find((item) => item.taxId.replace(/\W/g, '') === 'A38013611')
+  const clientId = client?.id ?? BUSINESS_CLIENT_ID
+  if (!client) await clients.put(businessClient(now))
+
+  const base = stored?.demo ? defaultSettings() : completeSettings(stored)
+  const hasInvoices = (await invoices.count()) > 0
+  await config.put(withBusinessSettings(base, hasInvoices, clientId), 'settings')
+  return tx.done
 }
 
 type InvoiceStore = IDBPObjectStore<FacturacionDB, ArrayLike<StoreNames<FacturacionDB>>, 'invoices', 'readwrite'>

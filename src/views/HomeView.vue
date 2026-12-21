@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Circle, CircleCheck } from '@lucide/vue'
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import InvoiceTable from '@/components/InvoiceTable.vue'
 import PdfPreview from '@/components/PdfPreview.vue'
 import RankList from '@/components/RankList.vue'
@@ -27,7 +28,12 @@ const lastKey = previousMonth(monthKey)
 const monthLabel = `${monthName(monthOf(now))} de ${yearOf(now)}`
 const lastName = monthName(Number(lastKey.slice(5)))
 
-const started = computed(() => data.invoices.length > 0 || data.clients.length > 0 || Boolean(data.issuer.name))
+// Los datos de M La Aldea vienen puestos, así que la bienvenida solo sale con
+// #/?ejemplo (para cargar los datos ficticios en pruebas y capturas).
+const route = useRoute()
+const router = useRouter()
+const started = computed(() => route.query.ejemplo === undefined
+  && (data.invoices.length > 0 || data.clients.length > 0 || Boolean(data.issuer.name)))
 const thisMonth = computed(() => data.issued.filter((invoice) => invoice.date.startsWith(monthKey)))
 const latest = computed(() => [...data.issued]
   .sort((a, b) => (b.issuedAt ?? '').localeCompare(a.issuedAt ?? '') || b.number.localeCompare(a.number, 'es', { numeric: true }))
@@ -83,6 +89,7 @@ async function loadDemo() {
   try {
     await document.fonts.ready
     await data.replaceData({ exportedAt: '', snapshot: demoData(now) })
+    await router.replace({ query: {} })
     ui.ok('Datos de prueba cargados')
   } catch (error) {
     ui.error(describeStorageError(error))

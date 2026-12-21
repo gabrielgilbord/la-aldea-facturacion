@@ -48,6 +48,28 @@ test.beforeAll(async ({ browser }) => {
     if (!/^(http:\/\/localhost:5180|blob:|data:)/.test(request.url())) problems.push(`Petición externa: ${request.url()}`)
   })
   await page.goto('/')
+  // Estas pruebas recorren la aplicación general desde cero: se quitan los
+  // datos fijos de M La Aldea que trae de serie (ver tests/business.test.ts).
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('gestor-facturacion')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const tx = db.transaction(['config', 'clients'], 'readwrite')
+    const config = tx.objectStore('config')
+    const settings = await new Promise<any>((resolve) => { const request = config.get('settings'); request.onsuccess = () => resolve(request.result) })
+    settings.series = settings.series.map((item: any) => item.id === 'general' ? { ...item, padding: 4, start: 1 } : item)
+    settings.defaultTax = { mode: 'pending', label: 'IMPUESTO SOBRE LAS VENTAS', rate: null, amount: null, includeCharges: false }
+    settings.fuelImport = { clientIds: { DISA: null, SHELL: null }, seriesId: 'gasolineras' }
+    settings.defaultClientId = null
+    config.put(settings, 'settings')
+    config.delete('issuer')
+    tx.objectStore('clients').clear()
+    await new Promise((resolve) => { tx.oncomplete = resolve })
+    db.close()
+  })
+  await page.reload()
 })
 test.afterAll(() => expect(problems).toEqual([]))
 

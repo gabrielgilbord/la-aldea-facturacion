@@ -175,7 +175,7 @@ const readSettings = (value: unknown): Settings => {
     numberMode: raw.numberMode === 'manual' ? 'manual' : 'auto',
     series: defaults.series.map((base) => stored.find((item) => item.id === base.id) ?? base),
     defaultTax: readTax(raw.defaultTax), defaultClientId: textOrNull(raw.defaultClientId),
-    lastBackupAt: textOrNull(raw.lastBackupAt), demo: raw.demo === true,
+    lastBackupAt: textOrNull(raw.lastBackupAt), demo: raw.demo === true, business: raw.business === true,
     fuelImport: {
       clientIds: { DISA: textOrNull(clientIds.DISA), SHELL: textOrNull(clientIds.SHELL) },
       seriesId: text(fuel.seriesId),

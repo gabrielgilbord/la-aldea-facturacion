@@ -31,6 +31,7 @@ export const defaultSettings = (): Settings => ({
   defaultClientId: null,
   lastBackupAt: null,
   demo: false,
+  business: false,
 })
 
 /**

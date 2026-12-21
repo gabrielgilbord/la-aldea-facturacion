@@ -32,6 +32,7 @@ export const useDataStore = defineStore('data', () => {
   channel?.addEventListener('message', () => void load())
 
   async function load(): Promise<void> {
+    await repository.ensureBusinessData()
     const snapshot = await repository.loadAll()
     issuer.value = snapshot.issuer
     settings.value = snapshot.settings

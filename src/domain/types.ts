@@ -151,6 +151,8 @@ export interface Settings {
   defaultClientId: string | null
   lastBackupAt: string | null
   demo: boolean
+  /** Ya se aplicaron los datos fijos de M La Aldea (ver domain/business.ts). */
+  business: boolean
 }
 
 export const MAIN_SERIES = 'general'
