@@ -1,26 +1,23 @@
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { createWorker, type Worker } from 'tesseract.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { completeSettings, emptyClient } from '@/domain/factories'
 import { lineLabel } from '@/domain/lines'
 import { doubtfulFields, duplicateIssues, receiptIssues } from '@/domain/receipts/checks'
-import { lastDayOfMonth, planInvoices, summarize } from '@/domain/receipts/grouping'
-import { ExtractionError, parseReceiptText, validated, type ReadText } from '@/domain/receipts/parse'
-import { lineAmount, parseCents, parseLitres, parseUnitPrice } from '@/domain/receipts/quantities'
-import { schemaErrors } from '@/domain/receipts/schema'
-import { stationDisplayName, stationId, stationKey } from '@/domain/receipts/stations'
+import { defaultMonth, lastDayOfMonth, planInvoices, summarize } from '@/domain/receipts/grouping'
+import { ExtractionError, mergeReadings, parseReceipts, type ReadText } from '@/domain/receipts/parse'
+import { parseCents } from '@/domain/receipts/quantities'
+import { matchKnownStation, stationDisplayName, stationId, stationKey, storeName } from '@/domain/receipts/stations'
 import { batchCsv } from '@/domain/receipts/summary'
-import { MANUAL, type Receipt, type ReceiptData } from '@/domain/receipts/types'
+import { upgradeReceipt, type Receipt, type ReceiptData } from '@/domain/receipts/types'
 import type { Client, Invoice, Settings } from '@/domain/types'
 import { fromOcr, fromPdfText, plainText, type OcrPage } from '@/import/read'
 
 /*
- * Tres albaranes de prueba con datos ficticios (tests/fixtures/albaranes):
- * uno de DISA, uno de Shell y uno de DISA mal fotografiado (torcido, borroso y
- * con sombra). Se leen con el mismo OCR que usa la aplicación, sin red.
+ * Fotos de prueba con datos ficticios (tests/fixtures/albaranes). Se leen con el
+ * mismo OCR que usa la aplicación, sin red. Aquí se prueba una sola pasada; la
+ * aplicación además relee cada recorte ampliado (e2e/importar.spec.ts).
  */
-const FIXTURES = 'tests/fixtures/albaranes'
+const FILES = ['disa-la-aldea.png', 'shell-la-aldea.png', 'disa-mal-fotografiado.png', 'cuatro-en-la-mesa.jpg', 'tres-apilados.jpg']
 const read: Record<string, ReadText> = {}
 let worker: Worker
 
@@ -28,288 +25,263 @@ beforeAll(async () => {
   worker = await createWorker('spa', 1, {
     langPath: 'node_modules/@tesseract.js-data/spa/4.0.0_best_int', gzip: true, cacheMethod: 'none',
   })
-  for (const name of ['disa-la-aldea', 'shell-la-aldea', 'disa-mal-fotografiado']) {
-    const { data } = await worker.recognize(`${FIXTURES}/${name}.png`, {}, { blocks: true })
+  for (const name of FILES) {
+    const { data } = await worker.recognize(`tests/fixtures/albaranes/${name}`, {}, { blocks: true })
     read[name] = fromOcr(data as unknown as OcrPage)
   }
 }, 120_000)
 afterAll(async () => { await worker?.terminate() })
 
+const readingsOf = (name: string, known: string[] = []) => parseReceipts(read[name]!, known).map((item) => item.reading)
+
+/** Texto escrito a mano en la prueba, con una posición por palabra. */
+const textOf = (...lines: string[]): ReadText => ({
+  lines: lines.map((line, row) => ({
+    words: [...line.matchAll(/\S+/g)].map((match) => ({
+      text: match[0], confidence: 95,
+      box: { x0: match.index * 10, x1: (match.index + match[0].length) * 10, y0: row * 30, y1: row * 30 + 20 },
+    })),
+  })),
+})
+const parsed = (...lines: string[]) => parseReceipts(textOf(...lines)).map(({ reading }) => [reading.number, reading.station, reading.total])
+
 let sequence = 0
-function receipt(data: ReceiptData, file?: string, hash?: string): Receipt {
+function receipt(changes: Partial<ReceiptData> = {}, extra: Partial<Receipt> = {}): Receipt {
   sequence += 1
-  file ??= `foto-${sequence}.png`
-  hash ??= `hash-${sequence}`
   return {
-    id: `r${sequence}`, batchId: 'lote', fileName: file, fileType: 'image/png', fileHash: hash,
-    status: 'extracted', error: '', rawText: '', method: 'ocr', data, invoiceId: null,
-    createdAt: `2026-12-01T00:00:${String(sequence).padStart(2, '0')}Z`, updatedAt: '',
+    id: `r${sequence}`, batchId: 'lote', fileName: `foto-${sequence}.png`, fileType: 'image/png', fileHash: `hash-${sequence}`,
+    status: 'extracted', error: '', rawText: '', method: 'ocr', invoiceId: null,
+    data: { number: '104233', station: 'La Aldea', total: 6007, month: '2026-11', confidence: { number: 95, station: 95, total: 95 }, ...changes },
+    createdAt: `2026-12-01T00:00:${String(sequence % 60).padStart(2, '0')}Z`, updatedAt: '', ...extra,
   }
-}
-
-const fileHash = (name: string) => createHash('sha256').update(readFileSync(`${FIXTURES}/${name}.png`)).digest('hex')
-
-/** Lo que hace la pantalla de revisión al corregir un campo: valor nuevo y confianza manual. */
-function correct(data: ReceiptData, changes: Partial<ReceiptData>): ReceiptData {
-  const next = { ...structuredClone(data), ...changes }
-  for (const key of Object.keys(changes)) {
-    if (key in next.confidence) next.confidence[key as keyof ReceiptData['confidence']] = MANUAL
-  }
-  return next
 }
 
 const disaClient: Client = { ...emptyClient(), id: 'c-disa', name: 'Cliente DISA (PRUEBA)' }
 const shellClient: Client = { ...emptyClient(), id: 'c-shell', name: 'Cliente Shell (PRUEBA)' }
 const clients = new Map([disaClient, shellClient].map((client) => [client.id, client]))
-
 function settings(): Settings {
   const base = completeSettings(undefined)
   return {
     ...base,
-    // El impuesto sale de la configuración, como en una factura escrita a mano.
     defaultTax: { mode: 'percent', label: 'IGIC', rate: 0, amount: null, includeCharges: false },
     fuelImport: { ...base.fuelImport, clientIds: { DISA: disaClient.id, SHELL: shellClient.id } },
   }
 }
+const context = (changes = {}) => ({ settings: settings(), clients, invoices: [], storedReceipts: [], ...changes })
 
-describe('lectura de albaranes con OCR', () => {
-  it('lee completo el albarán de DISA', () => {
-    const data = parseReceiptText(read['disa-la-aldea']!)
-    expect(data).toMatchObject({
-      kind: 'albaran', number: '104233', date: '2026-11-03', brand: 'DISA', plate: '1234-ABC',
-      base: 6007, total: 6007, taxes: [{ label: 'IGIC', rate: 0, amount: 0 }],
-    })
-    expect(data.lines).toEqual([expect.objectContaining({ product: 'GASOLEO A', litres: 45200, unitPrice: 1329, amount: 6007 })])
-    expect(stationDisplayName('DISA', data.station)).toBe('LA ALDEA')
-    expect(receiptIssues(data, '2026-12-20')).toEqual([])
-    expect([...doubtfulFields(data)]).toEqual([])
+describe('lectura de fotos', () => {
+  it('de un albarán saca solo número, tienda y precio', () => {
+    const [reading, ...rest] = readingsOf('disa-la-aldea.png')
+    expect(rest).toEqual([])
+    expect(reading).toMatchObject({ number: '104233', total: 6007 })
+    expect(Object.keys(reading!).sort()).toEqual(['confidence', 'number', 'station', 'total'])
+    expect(storeName(reading!.station)).toBe('LA ALDEA')
+    expect([...doubtfulFields({ ...reading!, month: '2026-11' })]).toEqual([])
+
+    const [shell] = readingsOf('shell-la-aldea.png')
+    expect(shell).toMatchObject({ number: 'S-55817', total: 4377 })
+    expect(storeName(shell!.station)).toBe('SHELL LA ALDEA')
   })
 
-  it('lee el de Shell y marca en rojo lo que el OCR no tiene claro', () => {
-    const data = parseReceiptText(read['shell-la-aldea']!)
-    expect(data).toMatchObject({
-      number: 'S-55817', date: '2026-11-12', brand: 'SHELL', plate: '5678-XYZ', base: 4377, total: 4377,
-    })
-    expect(data.lines[0]).toMatchObject({ product: 'SIN PLOMO 95', litres: 30000, unitPrice: 1459, amount: 4377 })
-    expect(stationDisplayName('SHELL', data.station)).toBe('SHELL LA ALDEA')
-    // El OCR lee bien «S-55817» pero con poca seguridad: se pide revisarlo, sin bloquear.
-    expect(doubtfulFields(data).has('number')).toBe(data.confidence.number < 85)
-    expect(receiptIssues(data, '2026-12-20')).toEqual([])
+  it('separa cuatro albaranes sueltos y torcidos en la misma foto', () => {
+    const found = readingsOf('cuatro-en-la-mesa.jpg', ['SHELL AGÜIMES'])
+    expect(found.map((item) => [item.number, storeName(item.station)]).sort()).toEqual([
+      ['4101', 'SHELL GÁLDAR'], ['4102/4103', 'TAMARACEITE'], ['4107', 'ARUCAS'], ['4110', 'SHELL AGÜIMES'],
+    ])
+    // Los precios leídos son los suyos; el que no se lee en esta pasada queda vacío, no se inventa.
+    const expected: Record<string, number> = { '4101': 1680, '4102/4103': 6885, '4107': 1200, '4110': 103115 }
+    for (const item of found) if (item.total !== null) expect(item.total).toBe(expected[item.number])
   })
 
-  it('no inventa lo que no se lee en la foto mala: lo deja vacío y lo marca', () => {
-    const text = plainText(read['disa-mal-fotografiado']!)
-    expect(text).toContain('104251')
-    const data = parseReceiptText(read['disa-mal-fotografiado']!)
-    expect(data).toMatchObject({ number: '104251', date: '2026-11-18', brand: 'DISA', base: null })
-    // El total sale cortado («69,») y el importe de la línea no se lee: quedan vacíos.
-    expect(data.total).toBeNull()
-    expect(data.lines[0]?.amount ?? null).toBeNull()
-    const doubtful = doubtfulFields(data)
-    expect(doubtful.has('total')).toBe(true)
-    expect(doubtful.has('line-0-amount')).toBe(true)
-    expect(receiptIssues(data, '2026-12-20')).toContainEqual({ field: 'total', level: 'error', message: 'Falta el total.' })
+  it('separa tres albaranes apilados', () => {
+    expect(readingsOf('tres-apilados.jpg').map((item) => [item.number, item.station, item.total])).toEqual([
+      ['4120', 'Tamaraceite', 1440], ['4121', 'Shell Gáldar', 1535], ['4122', 'Arucas', 1425],
+    ])
   })
 
-  it('rechaza un documento sin texto', () => {
-    expect(() => parseReceiptText({ lines: [] })).toThrow(ExtractionError)
+  it('si el precio no se lee, lo deja vacío aunque haya otros números', () => {
+    const [reading] = readingsOf('disa-mal-fotografiado.png')
+    expect(reading).toMatchObject({ number: '104251', total: null })
+    expect(receiptIssues({ ...reading!, month: '' })).toEqual([{ field: 'total', message: 'Falta el precio.' }])
+  })
+
+  it('rechaza una foto sin texto', () => {
+    expect(() => parseReceipts({ lines: [] })).toThrow(ExtractionError)
+  })
+
+  it('de varias lecturas se queda con el dato más seguro de cada una', () => {
+    expect(mergeReadings([
+      { number: '41O1', station: 'Arucas', total: null, confidence: { number: 50, station: 96, total: 0 } },
+      { number: '4101', station: 'Aruca', total: 1200, confidence: { number: 95, station: 60, total: 90 } },
+    ])).toEqual({ number: '4101', station: 'Arucas', total: 1200, confidence: { number: 95, station: 96, total: 90 } })
   })
 })
 
-describe('facturas por estación y mes', () => {
-  function batch() {
-    const disa = receipt(parseReceiptText(read['disa-la-aldea']!), 'disa.png', fileHash('disa-la-aldea'))
-    const shell = receipt(parseReceiptText(read['shell-la-aldea']!), 'shell.jpg', fileHash('shell-la-aldea'))
-    const bad = receipt(parseReceiptText(read['disa-mal-fotografiado']!), 'mala.heic', fileHash('disa-mal-fotografiado'))
-    // Corrección a mano en la pantalla de revisión, mirando la foto.
-    bad.data = correct(bad.data, { total: 6924 })
-    bad.data.lines[0] = { ...bad.data.lines[0]!, amount: 6924, confidence: { ...bad.data.lines[0]!.confidence, amount: MANUAL } }
-    return { disa, shell, bad }
-  }
+describe('formatos de albarán', () => {
+  it('entiende distintas formas de escribir el número', () => {
+    for (const [line, number] of [
+      ['ALBARÁN 758/759', '758/759'], ['Albarán Nº: 0314', '0314'], ['ALBARAN N2 4107', '4107'], ['Nº ALBARÁN: A-120', 'A-120'],
+      ['ALBARÁN DE ENTREGA NÚMERO 55', '55'], ['Albaran N.: 104233 Fecha: 03/11/2026', '104233'],
+    ] as const) expect(parsed(line)[0]![0], line).toBe(number)
+  })
 
-  it('agrupa por estación, con el nombre de DISA sin la marca y el de Shell con ella', () => {
-    const { disa, shell, bad } = batch()
-    expect(receiptIssues(bad.data, '2026-12-20')).toEqual([])
-    const plans = planInvoices([shell, bad, disa], { settings: settings(), clients, invoices: [], storedReceipts: [] })
+  it('no confunde la fecha ni un importe con el número', () => {
+    expect(parsed('ALBARÁN 03/11/2026', 'TOTAL 5,00')[0]![0]).toBe('')
+    expect(parsed('ALBARÁN 12,50')[0]![0]).toBe('')
+    expect(parsed('ALBARÁN', 'Nº 4520', 'TOTAL 5,00')[0]![0]).toBe('4520')
+  })
 
+  it('usa el total y no el subtotal, los litros ni el impuesto', () => {
+    expect(parsed('ALBARÁN 10', 'SUBTOTAL 90,00', 'TOTAL LITROS 45,20', 'IGIC 7,00% 6,30', 'TOTAL A PAGAR 1.096,30 €')[0]![2]).toBe(109630)
+    expect(parsed('ALBARÁN 10', 'Queques 4,00', 'Polvitos 6,00')[0]![2]).toBeNull()
+    expect(parsed('ALBARÁN 10', 'Queques 4,00')[0]![2]).toBe(400)
+  })
+
+  it('no toma por tienda al emisor ni a la razón social', () => {
+    expect(parsed('M LA ALDEA REPOSTERÍA', 'ALBARÁN 10', 'CLIENTE: PRODALCA ESPAÑA S.A.U.', 'TOTAL 5,00')[0]![1]).toBe('')
+    expect(parsed('DISA RED DE SERVICIOS S.A.U.', 'ALBARÁN 10', 'E.S. DISA TAMARACEITE', 'TOTAL 5,00')[0]![1]).toBe('DISA TAMARACEITE')
+    expect(parsed('SHELL', 'Tienda: Gáldar Fecha: 01/12/2026', 'ALBARÁN 10')[0]![1]).toBe('SHELL Gáldar')
+  })
+
+  it('el mismo número repetido en el papel es un solo albarán', () => {
+    expect(parsed('ALBARÁN 10', 'TOTAL 5,00', 'COPIA ALBARÁN 10')).toHaveLength(1)
+  })
+
+  it('separa también los de un PDF con texto', () => {
+    const item = (str: string, x: number, y: number) => ({ str, transform: [1, 0, 0, 1, x, y] })
+    const text = fromPdfText([
+      item('ALBARAN N.: 71', 10, 700), item('Tienda: Arucas', 10, 680), item('TOTAL', 10, 660), item('12,00', 200, 661),
+      item('ALBARAN N.: 72', 10, 500), item('Tienda: Telde', 10, 480), item('TOTAL', 10, 460), item('8,50', 200, 460),
+    ])
+    expect(plainText(text).split('\n')[2]).toBe('TOTAL 12,00')
+    expect(parseReceipts(text).map(({ reading }) => [reading.number, reading.station, reading.total]))
+      .toEqual([['71', 'Arucas', 1200], ['72', 'Telde', 850]])
+  })
+})
+
+describe('tiendas', () => {
+  it('reconoce una tienda ya usada aunque el OCR falle en alguna letra', () => {
+    const known = ['SHELL GÁLDAR', 'TAMARACEITE', 'ARUCAS']
+    expect(matchKnownStation('Tamaraceile', known)).toEqual({ name: 'TAMARACEITE', exact: false })
+    expect(matchKnownStation('E.S. Shell Galdar', known)).toEqual({ name: 'SHELL GÁLDAR', exact: true })
+    // Otra marca es otra tienda, y un nombre distinto no se fuerza.
+    expect(matchKnownStation('Gáldar', known)).toBeNull()
+    expect(matchKnownStation('Telde', known)).toBeNull()
+    const [found] = parseReceipts(textOf('ALBARÁN 10', 'Avda. Tamaraceite 5', 'TOTAL 5,00'), known)
+    expect(found!.reading.station).toBe('TAMARACEITE')
+  })
+
+  it('la misma escrita de formas distintas es una sola', () => {
+    const variants = ['ESTACION DE SERVICIO LA ALDEA', 'E.S. DISA La Aldea', 'Estación de Servicio  la aldéa', 'DISA - LA ALDEA']
+    expect(new Set(variants.map((name) => stationId('DISA', name)))).toEqual(new Set(['DISA::LA ALDEA']))
+    expect(stationDisplayName('DISA', 'E.S. DISA Tamaraceite')).toBe('TAMARACEITE')
+    expect(storeName('Shell Gáldar')).toBe('SHELL GÁLDAR')
+    expect(storeName('San Nicolás de Tolentino')).toBe('SAN NICOLÁS DE TOLENTINO')
+    expect(stationKey('Agüimes')).toBe(stationKey('AGUIMES'))
+  })
+})
+
+describe('facturas por tienda', () => {
+  const batch = () => [
+    receipt({ number: '104251', total: 6924 }), receipt({ station: 'Shell La Aldea', number: 'S-55817', total: 4377 }), receipt(),
+  ]
+
+  it('agrupa por tienda, con una línea por albarán', () => {
+    const plans = planInvoices(batch(), context())
     expect(plans.map((plan) => plan.stationName)).toEqual(['LA ALDEA', 'SHELL LA ALDEA'])
-    const [aldea, shellAldea] = plans as [typeof plans[0], typeof plans[0]]
-
-    expect(aldea.invoice.sections).toHaveLength(1)
-    expect(aldea.invoice.sections[0]!.center).toBe('LA ALDEA')
+    const [aldea, shell] = plans as [typeof plans[0], typeof plans[0]]
     expect(aldea.invoice.sections[0]!.lines.map((line) => [lineLabel(line.ref), line.amount]))
       .toEqual([['ALBARÁN 104233', 6007], ['ALBARÁN 104251', 6924]])
-    expect(aldea.invoice.clientId).toBe(disaClient.id)
-    expect(aldea.invoice.seriesId).toBe('gasolineras')
-    expect(aldea.invoice.date).toBe('2026-11-30')
-    expect(aldea.totals).toMatchObject({ subtotal: 12931, tax: 0, total: 12931, lineCount: 2 })
-
-    expect(shellAldea.invoice.sections[0]!.center).toBe('SHELL LA ALDEA')
-    expect(shellAldea.invoice.clientId).toBe(shellClient.id)
-    expect(shellAldea.totals.total).toBe(4377)
-
+    expect(aldea.invoice).toMatchObject({ clientId: disaClient.id, date: '2026-11-30' })
+    expect(shell.invoice.clientId).toBe(shellClient.id)
     expect(summarize(plans)).toEqual({ receipts: 3, invoices: 2, receiptsTotal: 17308, invoicesTotal: 17308 })
   })
 
-  it('aplica el impuesto de la configuración, no uno fijo en el código', () => {
-    const { disa } = batch()
+  it('aplica el impuesto de la configuración', () => {
     const custom = settings()
     custom.defaultTax = { ...custom.defaultTax, rate: 700 }
-    const [plan] = planInvoices([disa], { settings: custom, clients, invoices: [], storedReceipts: [] })
-    expect(plan!.totals).toMatchObject({ subtotal: 6007, tax: 420, total: 6427 })
+    expect(planInvoices([receipt()], context({ settings: custom }))[0]!.totals).toMatchObject({ subtotal: 6007, tax: 420, total: 6427 })
   })
 
-  it('separa meses distintos de la misma estación', () => {
-    const { disa } = batch()
-    const december = receipt(correct(disa.data, { number: '104900', date: '2026-12-02' }))
-    const plans = planInvoices([disa, december], { settings: settings(), clients, invoices: [], storedReceipts: [] })
-    expect(plans.map((plan) => [plan.stationName, plan.month])).toEqual([['LA ALDEA', '2026-11'], ['LA ALDEA', '2026-12']])
-  })
-
-  it('añade al borrador del mismo mes de una importación anterior en vez de crear otra factura', () => {
-    const { disa, bad } = batch()
-    const first = planInvoices([disa], { settings: settings(), clients, invoices: [], storedReceipts: [] })[0]!
+  it('añade al borrador de la misma tienda y mes; si está finalizado o es otro mes, crea otra', () => {
+    const first = planInvoices([receipt()], context())[0]!
     const saved: Invoice = { ...first.invoice, number: 'G-0001' }
-    const stored = [{ ...disa, status: 'invoiced' as const, invoiceId: saved.id }]
-    const [second] = planInvoices([bad], { settings: settings(), clients, invoices: [saved], storedReceipts: stored })
-    expect(second!.appended).toBe(true)
-    expect(second!.invoice.id).toBe(saved.id)
-    expect(second!.invoice.number).toBe('G-0001')
-    expect(second!.invoice.sections[0]!.lines.map((line) => line.ref)).toEqual(['104233', '104251'])
-    expect(second!.totals.total).toBe(12931)
+    const storedReceipts = [{ ...receipt(), status: 'invoiced' as const, invoiceId: saved.id }]
+    const next = receipt({ number: '104251', total: 6924 })
+    const [added] = planInvoices([next], context({ invoices: [saved], storedReceipts }))
+    expect(added).toMatchObject({ appended: true, invoice: { id: saved.id, number: 'G-0001' }, totals: { total: 12931 } })
+    const [afterIssue] = planInvoices([next], context({ invoices: [{ ...saved, status: 'issued' }], storedReceipts }))
+    expect(afterIssue!.appended).toBe(false)
+    const december = receipt({ number: '104900', month: '2026-12' })
+    expect(planInvoices([december], context({ invoices: [saved], storedReceipts }))[0]!.appended).toBe(false)
   })
 
-  it('si el borrador anterior ya está finalizado, crea una factura nueva', () => {
-    const { disa, bad } = batch()
-    const first = planInvoices([disa], { settings: settings(), clients, invoices: [], storedReceipts: [] })[0]!
-    const issued: Invoice = { ...first.invoice, number: 'G-0001', status: 'issued' }
-    const stored = [{ ...disa, status: 'invoiced' as const, invoiceId: issued.id }]
-    const [second] = planInvoices([bad], { settings: settings(), clients, invoices: [issued], storedReceipts: stored })
-    expect(second!.appended).toBe(false)
-    expect(second!.invoice.id).not.toBe(issued.id)
-  })
-
-  it('deja la factura sin cliente si no se ha elegido a quién se factura esa marca', () => {
-    const { shell } = batch()
+  it('deja la factura sin cliente si no se ha elegido', () => {
     const custom = settings()
     custom.fuelImport.clientIds.SHELL = null
-    const [plan] = planInvoices([shell], { settings: custom, clients, invoices: [], storedReceipts: [] })
-    expect(plan!.client).toBeNull()
+    expect(planInvoices([receipt({ station: 'Shell Telde' })], context({ settings: custom }))[0]!.client).toBeNull()
   })
 
-  it('genera un CSV para Excel con cada albarán y los totales del lote', () => {
-    const { disa, shell, bad } = batch()
-    const plans = planInvoices([disa, shell, bad], { settings: settings(), clients, invoices: [], storedReceipts: [] })
+  it('genera un CSV para Excel con una fila por albarán', () => {
+    const plans = planInvoices(batch(), context())
     const saved = new Map(plans.map((plan, index) => [plan.invoice.id, { ...plan.invoice, number: `G-000${index + 1}` }]))
-    const csv = batchCsv(plans, saved)
-    expect(csv.startsWith('\uFEFF')).toBe(true)
-    const rows = csv.trim().split('\r\n')
-    expect(rows).toContain('G-0001;30/11/2026;Cliente DISA (PRUEBA);DISA;LA ALDEA;104233;03/11/2026;1234-ABC;GASOLEO A;45,20;1,329;60,07;60,07;0,00;60,07')
+    const rows = batchCsv(plans, saved).trim().split('\r\n')
+    expect(rows[0]).toBe('\uFEFFFactura;Fecha factura;Cliente;Tienda;Albarán;Precio'.replace('\uFEFF', ''))
+    expect(rows).toContain('G-0001;30/11/2026;Cliente DISA (PRUEBA);LA ALDEA;104233;60,07')
     expect(rows.at(-1)).toBe('TOTAL LOTE;2 facturas;;3 albaranes nuevos;;;173,08')
   })
-})
 
-describe('nombres de estación', () => {
-  it('la misma estación escrita de formas distintas es una sola', () => {
-    const variants = ['ESTACION DE SERVICIO LA ALDEA', 'E.S. DISA La Aldea', 'Estación de Servicio  la aldéa', 'DISA - LA ALDEA']
-    expect(new Set(variants.map((name) => stationId('DISA', name)))).toEqual(new Set(['DISA::LA ALDEA']))
-    expect(variants.map((name) => stationDisplayName('DISA', name))).toEqual(['LA ALDEA', 'LA ALDEA', 'LA ALDÉA', 'LA ALDEA'])
-    expect(stationDisplayName('SHELL', 'E.S. SHELL LA ALDEA')).toBe('SHELL LA ALDEA')
-    // Los dos ejemplos de factura reales: 06123 (DISA) y 06124 (Shell).
-    expect(stationDisplayName('DISA', 'E.S. DISA Tamaraceite')).toBe('TAMARACEITE')
-    expect(stationDisplayName('SHELL', 'Shell Gáldar')).toBe('SHELL GÁLDAR')
-    expect(stationDisplayName('SHELL', 'ESTACION DE SERVICIO SHELL GALDAR')).toBe('SHELL GALDAR')
-    expect(stationDisplayName('DISA', 'Estación de Servicio San Nicolás de Tolentino')).toBe('SAN NICOLÁS DE TOLENTINO')
-    expect(stationKey('Agüimes')).toBe(stationKey('AGUIMES'))
-  })
-
-  it('la misma estación de dos marcas son dos estaciones', () => {
-    expect(stationId('DISA', 'La Aldea')).not.toBe(stationId('SHELL', 'La Aldea'))
-  })
-
-  it('a igualdad de apariciones, imprime la grafía con tildes', () => {
-    const base = parseReceiptText({ lines: [{ words: [{ text: 'DISA', confidence: 99 }] }] })
-    const plain = receipt({ ...base, number: '1', date: '2026-11-01', station: 'E.S. AGUIMES', total: 100 })
-    const accented = receipt({ ...base, number: '2', date: '2026-11-02', station: 'Agüimes', total: 100 })
-    const [plan] = planInvoices([plain, accented], { settings: settings(), clients, invoices: [], storedReceipts: [] })
-    expect(plan!.stationName).toBe('AGÜIMES')
+  it('propone el mes anterior durante los primeros días', () => {
+    expect(defaultMonth('2026-12-23')).toBe('2026-12')
+    expect(defaultMonth('2027-01-07')).toBe('2026-12')
+    expect(lastDayOfMonth('2028-02')).toBe('2028-02-29')
   })
 })
 
 describe('comprobaciones', () => {
-  const base = (): ReceiptData => parseReceiptText(read['disa-la-aldea']!)
-
-  it('detecta la misma imagen subida dos veces aunque cambie el nombre', () => {
-    const one = receipt(base(), 'a.png', 'mismo')
-    const two = receipt(base(), 'b.png', 'mismo')
-    const issues = duplicateIssues([one, two], [])
-    expect(issues.has(one.id)).toBe(false)
-    expect(issues.get(two.id)).toMatchObject({ level: 'error', message: 'Es la misma imagen que «a.png».' })
+  it('solo pide número, tienda y precio', () => {
+    const empty = receipt({ number: '', station: '', total: null }).data
+    expect(receiptIssues(empty).map((issue) => issue.message)).toEqual(['Falta el número.', 'Falta la tienda.', 'Falta el precio.'])
+    expect(receiptIssues(receipt().data)).toEqual([])
+    expect(receiptIssues(receipt({ total: 0 }).data)[0]!.message).toBe('El precio debe ser mayor que cero.')
+    expect([...doubtfulFields(receipt({ confidence: { number: 95, station: 50, total: 95 } }).data)]).toEqual(['station'])
   })
 
-  it('detecta el mismo albarán de la misma estación, también contra lo ya facturado', () => {
-    const old = { ...receipt(base(), 'antiguo.png'), status: 'invoiced' as const, invoiceId: 'f1' }
-    const again = receipt(correct(base(), { station: 'E.S. DISA  LA ALDEA', number: '0104233' }), 'nuevo.png')
-    expect(duplicateIssues([again], [old]).get(again.id)?.message)
-      .toBe('Mismo número y estación que ya facturado (antiguo.png).')
-    const otherStation = receipt(correct(base(), { station: 'Arguineguín' }), 'otra.png')
-    expect(duplicateIssues([otherStation], [old]).has(otherStation.id)).toBe(false)
+  it('detecta la misma foto y el mismo albarán de la misma tienda', () => {
+    const one = receipt({}, { fileName: 'a.png', fileHash: 'x#1' })
+    const other = receipt({ number: '2' }, { fileName: 'a.png', fileHash: 'x#2' })
+    const again = receipt({ number: '3' }, { fileHash: 'x#1' })
+    const issues = duplicateIssues([one, other, again], [])
+    expect([...issues.keys()]).toEqual([again.id])
+    expect(issues.get(again.id)!.message).toBe('Es la misma imagen que «a.png».')
+
+    const old = receipt({}, { fileName: 'antiguo.png', status: 'invoiced', invoiceId: 'f1' })
+    const same = receipt({ station: 'E.S. DISA LA ALDEA', number: '0104233' })
+    const elsewhere = receipt({ station: 'Arguineguín' })
+    const stored = duplicateIssues([same, elsewhere], [old])
+    expect(stored.get(same.id)!.message).toBe('Mismo número y tienda que ya facturado (antiguo.png).')
+    expect(stored.has(elsewhere.id)).toBe(false)
   })
 
-  // Los importes llevan espacio irrompible antes del €; se compara con espacio normal.
-  const messagesOf = (data: ReceiptData) =>
-    receiptIssues(data, '2026-12-20').map((issue) => `${issue.field}/${issue.level}: ${issue.message.replace(/\u00a0/g, ' ')}`)
-
-  it('avisa si las líneas no cuadran con la base o la base y el impuesto con el total', () => {
-    expect(messagesOf(correct(base(), { total: 6100 })))
-      .toEqual(['total/warning: Base más impuestos da 60,07 €, pero el total es 61,00 €.'])
-    const wrongLine = base()
-    wrongLine.lines[0]!.amount = 6107
-    const messages = messagesOf(wrongLine).map((message) => message.split(': ')[1])
-    expect(messages).toContain('Litros × precio da 60,07 €, pero el importe es 61,07 €.')
-    expect(messages).toContain('Las líneas suman 61,07 € y el albarán dice 60,07 €.')
+  it('convierte los albaranes guardados por la versión anterior', () => {
+    const old = {
+      ...receipt(), status: 'invoiced', invoiceId: 'f1',
+      data: {
+        kind: 'albaran', number: '9', date: '2026-11-03', brand: 'SHELL', station: 'Gáldar', plate: '1', lines: [], base: 1, taxes: [], total: 500,
+        confidence: { kind: 95, number: 95, date: 95, brand: 95, station: 90, plate: 100, base: 0, taxes: 0, total: 95 },
+      },
+    } as unknown as Receipt
+    const upgraded = upgradeReceipt(old)
+    expect(upgraded).toMatchObject({ invoiceId: 'f1', status: 'invoiced' })
+    expect(upgraded.data).toEqual({
+      number: '9', station: 'SHELL Gáldar', total: 500, month: '2026-11', confidence: { number: 95, station: 90, total: 95 },
+    })
+    expect(upgradeReceipt(upgraded)).toBe(upgraded)
   })
 
-  it('la salida de la extracción cumple el esquema y rechaza lo que no', () => {
-    expect(schemaErrors(base())).toEqual([])
-    expect(() => validated({ ...base(), total: 60.07 })).toThrow(/total: se esperaba integer/)
-    expect(() => validated({ ...base(), brand: 'REPSOL' })).toThrow(/brand: valor no permitido/)
-    const missing: Record<string, unknown> = { ...base() }
-    delete missing.confidence
-    expect(schemaErrors(missing)).toContain('$.confidence: falta')
-  })
-})
-
-describe('cantidades sin coma flotante', () => {
-  it('lee litros, precios e importes como enteros', () => {
-    expect(parseLitres('45,20')).toBe(45200)
-    expect(parseLitres('1.234,567')).toBe(1234567)
-    expect(parseUnitPrice('1,329')).toBe(1329)
-    expect(parseUnitPrice('1.4595')).toBe(1460)
+  it('lee importes como enteros', () => {
     expect(parseCents('0,10')).toBe(10)
+    expect(parseCents('1.234,56')).toBe(123456)
     expect(parseCents('abc')).toBeNull()
-  })
-
-  it('litros × precio redondea al céntimo sin errores de coma flotante', () => {
-    expect(lineAmount(45200, 1329)).toBe(6007) // 60,0708
-    expect(lineAmount(30000, 1459)).toBe(4377)
-    expect(lineAmount(1000, 1005)).toBe(101) // 1,005 € → 1,01 € (con float daría 1,00)
-    expect(0.1 + 0.2).not.toBe(0.3)
-    expect(parseCents('0,1')! + parseCents('0,2')!).toBe(parseCents('0,3'))
-  })
-
-  it('reconstruye las líneas de un PDF con texto', () => {
-    const text = fromPdfText([
-      { str: 'ALBARAN N.: 7', transform: [1, 0, 0, 1, 10, 700] },
-      { str: 'FECHA: 01/11/2026', transform: [1, 0, 0, 1, 10, 680] },
-      { str: 'TOTAL', transform: [1, 0, 0, 1, 10, 600] },
-      { str: '12,00', transform: [1, 0, 0, 1, 200, 601] },
-    ])
-    expect(plainText(text)).toBe('ALBARAN N.: 7\nFECHA: 01/11/2026\nTOTAL 12,00')
-  })
-
-  it('el último día del mes tiene en cuenta los bisiestos', () => {
-    expect(lastDayOfMonth('2028-02')).toBe('2028-02-29')
-    expect(lastDayOfMonth('2026-02')).toBe('2026-02-28')
   })
 })

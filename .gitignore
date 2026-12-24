@@ -11,3 +11,7 @@ e2e/salida
 
 # Generado por scripts/copiar-ocr.mjs
 public/ocr/
+
+# Cloudflare: estado local y contraseñas
+.wrangler/
+.dev.vars*

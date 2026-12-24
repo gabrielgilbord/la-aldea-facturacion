@@ -1,16 +1,9 @@
 import type { Cents } from '../types'
 
-/** Marcas que se importan. La clave es estable; el nombre visible lo decide `stations.ts`. */
+/** Marcas con cliente propio en la configuración. La marca se deduce del nombre de la tienda. */
 export type Brand = 'DISA' | 'SHELL'
 export const BRANDS: readonly Brand[] = ['DISA', 'SHELL']
 export const BRAND_NAMES: Record<Brand, string> = { DISA: 'DISA', SHELL: 'Shell' }
-
-export type DocumentKind = 'albaran' | 'factura'
-
-/** Milésimas de litro: `45,20 L` = 45200. Enteros, como los importes. */
-export type Millilitres = number
-/** Milésimas de euro por litro: `1,329 €/L` = 1329. */
-export type MilliEuros = number
 
 /** Confianza de 0 a 100. `MANUAL` = lo ha escrito o confirmado una persona. */
 export type Confidence = number
@@ -18,40 +11,22 @@ export const MANUAL: Confidence = 100
 /** Por debajo de este valor un campo se marca en rojo para revisarlo. */
 export const DOUBTFUL_BELOW: Confidence = 85
 
-export interface ReceiptTax {
-  label: string
-  /** Centésimas de punto: 7 % = 700, como en el resto de la aplicación. */
-  rate: number | null
-  amount: Cents | null
-}
+/** Lo único que se lee de un albarán. */
+export type ReceiptField = 'number' | 'station' | 'total'
+export const RECEIPT_FIELDS: readonly ReceiptField[] = ['number', 'station', 'total']
 
-export interface ReceiptLine {
-  product: string
-  litres: Millilitres | null
-  unitPrice: MilliEuros | null
-  amount: Cents | null
-  confidence: { product: Confidence; litres: Confidence; unitPrice: Confidence; amount: Confidence }
-}
-
-/** Campos de cabecera que llevan nivel de confianza propio. */
-export type HeaderField = 'kind' | 'number' | 'date' | 'brand' | 'station' | 'plate' | 'base' | 'taxes' | 'total'
-
-/** Lo extraído de un documento, ya validado contra el esquema. Es lo que se revisa y se corrige. */
-export interface ReceiptData {
-  kind: DocumentKind
-  /** Número del albarán o de la factura del proveedor, tal como aparece. */
+export interface ReceiptReading {
+  /** Número del albarán, tal como aparece. */
   number: string
-  /** AAAA-MM-DD. */
-  date: string
-  brand: Brand | null
-  /** Nombre de la estación tal como se ha leído o escrito; se normaliza al agrupar. */
+  /** Nombre de la tienda; con «SHELL» delante si es de esa marca. */
   station: string
-  plate: string
-  lines: ReceiptLine[]
-  base: Cents | null
-  taxes: ReceiptTax[]
   total: Cents | null
-  confidence: Record<HeaderField, Confidence>
+  confidence: Record<ReceiptField, Confidence>
+}
+
+export interface ReceiptData extends ReceiptReading {
+  /** AAAA-MM. No se lee de la foto: es el mes elegido para todo el lote. */
+  month: string
 }
 
 export type ReceiptStatus = 'extracted' | 'failed' | 'invoiced' | 'discarded'
@@ -62,7 +37,7 @@ export interface Receipt {
   batchId: string
   fileName: string
   fileType: string
-  /** SHA-256 del archivo original, para detectar la misma imagen subida dos veces. */
+  /** SHA-256 del archivo original; con `#n` si en la foto hay varios albaranes. */
   fileHash: string
   status: ReceiptStatus
   /** Mensaje para el usuario si la extracción falló. */
@@ -70,9 +45,40 @@ export interface Receipt {
   /** Texto bruto leído, para poder comprobar a mano qué vio el OCR. */
   rawText: string
   /** Con qué se leyó: texto del PDF, OCR o a mano. */
-  method: 'pdf-text' | 'ocr' | 'manual'
+  method: 'pdf-text' | 'ocr' | 'ai' | 'manual'
   data: ReceiptData
+  /** Avisos que no impiden facturar, como cuentas que no cuadran en el papel. */
+  notes?: string[]
   invoiceId: string | null
   createdAt: string
   updatedAt: string
+}
+
+/** Datos vacíos: se rellenan a mano. */
+export const emptyReading = (): ReceiptReading => ({
+  number: '', station: '', total: null, confidence: { number: 0, station: 0, total: 0 },
+})
+
+/** Lo que guardaban las versiones anteriores, con muchos más campos. */
+interface OldReceiptData {
+  number: string
+  date: string
+  brand: Brand | null
+  station: string
+  total: Cents | null
+  confidence: Record<ReceiptField, Confidence>
+}
+
+/** Pasa un albarán guardado por una versión anterior al formato actual. */
+export function upgradeReceipt(receipt: Receipt): Receipt {
+  if ('month' in receipt.data) return receipt
+  const { number, date, brand, station, total, confidence } = receipt.data as unknown as OldReceiptData
+  const named = brand === 'SHELL' && station.trim() && !/shell/i.test(station) ? `SHELL ${station}` : station
+  return {
+    ...receipt,
+    data: {
+      number, station: named, total, month: date.slice(0, 7),
+      confidence: { number: confidence.number, station: confidence.station, total: confidence.total },
+    },
+  }
 }

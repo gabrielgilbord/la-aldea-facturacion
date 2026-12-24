@@ -1,11 +1,12 @@
+import AxeBuilder from '@axe-core/playwright'
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { expect, test, type Download, type Page } from '@playwright/test'
 import { unzipSync } from 'fflate'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 /*
- * Importación de albaranes de principio a fin, con las tres fotos de prueba
- * (datos ficticios) y una copia repetida: lectura en el navegador, revisión,
+ * Importación de albaranes de principio a fin, con fotos de prueba (datos
+ * ficticios), algunas con varios albaranes: lectura en el navegador, revisión,
  * corrección a mano, descarte del duplicado, borradores, PDF y CSV.
  */
 test.describe.configure({ mode: 'serial' })
@@ -23,7 +24,8 @@ async function pdfText(bytes: Uint8Array): Promise<string> {
   return text.replace(/\s+/g, ' ')
 }
 const bytesOf = async (download: Download) => new Uint8Array(readFileSync(await download.path()))
-const card = (name: string) => page.getByRole('article', { name, exact: true })
+const cards = () => page.locator('article.receipt')
+const card = (position: number) => page.getByRole('article', { name: `Albarán ${position}`, exact: true })
 
 test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({ locale: 'es-ES', viewport: { width: 1440, height: 900 }, acceptDownloads: true })
@@ -74,78 +76,89 @@ test('preparación: emisor, clientes e impuesto (IGIC 0 %)', async () => {
   await page.waitForTimeout(300)
 })
 
-test('lee las fotos, marca lo dudoso y detecta la imagen repetida', async () => {
+test('lee varios albaranes por foto y detecta la imagen repetida', async () => {
   await page.locator('nav.side__nav').getByText('Albaranes').click()
   await expect(page.getByRole('heading', { name: 'Importar albaranes' })).toBeVisible()
+  await page.getByText('Cliente, serie e impuesto').click()
   await page.locator('#cliente-DISA').selectOption('c-disa')
   await page.locator('#cliente-SHELL').selectOption('c-shell')
 
   mkdirSync('e2e/salida', { recursive: true })
   copyFileSync(`${FIXTURES}/disa-la-aldea.png`, 'e2e/salida/copia-del-disa.png')
   await page.locator('input[type=file]').setInputFiles([
-    `${FIXTURES}/disa-la-aldea.png`, `${FIXTURES}/shell-la-aldea.png`,
+    `${FIXTURES}/cuatro-en-la-mesa.jpg`, `${FIXTURES}/tres-apilados.jpg`, `${FIXTURES}/disa-la-aldea.png`,
     `${FIXTURES}/disa-mal-fotografiado.png`, 'e2e/salida/copia-del-disa.png',
   ])
-  await expect(page.locator('article.receipt')).toHaveCount(4, { timeout: 120_000 })
-  await expect(page.locator('.drop--busy')).toHaveCount(0, { timeout: 120_000 })
+  await expect(cards()).toHaveCount(10, { timeout: 50_000 })
+  await expect(page.locator('.drop--busy')).toHaveCount(0)
 
-  await expect(card('disa-la-aldea.png').locator('.field__hint strong')).toHaveText('LA ALDEA')
-  await expect(card('shell-la-aldea.png').locator('.field__hint strong')).toHaveText('SHELL LA ALDEA')
-  await expect(card('disa-mal-fotografiado.png').getByText('Falta el total.')).toBeVisible()
-  await expect(card('disa-mal-fotografiado.png').locator('input[id$="-total"]')).toHaveClass(/input--doubtful/)
-  await expect(card('copia-del-disa.png').getByText('Es la misma imagen que «disa-la-aldea.png».')).toBeVisible()
+  const read = await cards().evaluateAll((items) => items.map((item) => [...item.querySelectorAll('input')].map((input) => input.value)))
+  expect(read.slice(0, 4).sort()).toEqual([
+    ['4101', 'Shell Gáldar', '16,80'], ['4102/4103', 'Tamaraceite', '68,85'], ['4107', 'Arucas', '12,00'], ['4110', 'Shell Agüimes', '1.031,15'],
+  ])
+  expect(read.slice(4, 8)).toEqual([
+    ['4120', 'Tamaraceite', '14,40'], ['4121', 'Shell Gáldar', '15,35'], ['4122', 'Arucas', '14,25'], ['104233', 'LA ALDEA', '60,07'],
+  ])
+  await expect(card(10).getByText('Es la misma imagen que «disa-la-aldea.png».')).toBeVisible()
   await page.screenshot({ path: 'e2e/salida/importar-revision.png', fullPage: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
+  await page.screenshot({ path: 'e2e/salida/importar-movil.png', fullPage: true })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()
+  expect(violations.map((item) => `${item.id}: ${item.nodes[0]?.html}`)).toEqual([])
 })
 
-test('corrige a mano, descarta el duplicado y agrupa por estación', async () => {
-  const bad = card('disa-mal-fotografiado.png')
-  await bad.locator('input[aria-label="Importe 1"]').fill('69,24')
-  await bad.locator('input[aria-label="Importe 1"]').blur()
-  await bad.locator('input[id$="-total"]').fill('69,24')
-  await bad.locator('input[id$="-total"]').blur()
-  await expect(bad.getByText('Falta el total.')).toHaveCount(0)
+test('cada albarán pide solo tres datos; se corrige, se quita y se añade a mano', async () => {
+  for (const label of ['Nº de albarán', 'Tienda', 'Precio']) await expect(card(9).getByLabel(label, { exact: true })).toBeVisible()
+  await expect(card(9).locator('input')).toHaveCount(3)
+  const price = card(9).getByLabel('Precio', { exact: true })
+  await price.fill('69,24')
+  await price.blur()
 
-  await card('copia-del-disa.png').getByRole('button', { name: 'Descartar' }).click()
-  await page.locator('[role=dialog] button, [role=alertdialog] button, .dialog button').filter({ hasText: 'Descartar' }).click()
-  await expect(page.locator('article.receipt')).toHaveCount(3)
+  await card(10).getByRole('button', { name: 'Quitar el albarán 10' }).click()
+  await page.locator('dialog').getByRole('button', { name: 'Quitar' }).click()
+  await expect(cards()).toHaveCount(9)
 
+  // Uno que el lector no hubiera visto se añade desde su foto.
+  await page.getByRole('button', { name: 'Falta un albarán de esta foto' }).nth(1).click()
+  await expect(cards()).toHaveCount(10)
+  await expect(page.getByText('Falta corregir 1.')).toBeVisible()
+  await card(8).getByLabel('Nº de albarán', { exact: true }).fill('4123')
+  await card(8).getByLabel('Tienda', { exact: true }).fill('arucas')
+  await card(8).getByLabel('Precio', { exact: true }).fill('5')
+  await card(8).getByLabel('Precio', { exact: true }).blur()
+  await expect(page.getByText('Todo listo.')).toBeVisible()
+
+  await page.getByLabel('Mes de la factura').selectOption({ index: 1 })
   const rows = page.locator('.plans__table tbody tr')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText('LA ALDEA')
-  await expect(rows.nth(0)).toContainText('129,31')
-  await expect(rows.nth(1)).toContainText('SHELL LA ALDEA')
-  await expect(rows.nth(1)).toContainText('43,77')
-  await expect(page.locator('.plans__table tfoot')).toContainText('Lote: 3 albaranes en 2 facturas')
-  await expect(page.locator('.plans__table tfoot')).toContainText('173,08')
+  await expect(rows).toHaveCount(5)
+  await expect(rows.filter({ hasText: 'ARUCAS' })).toContainText('31,25')
+  await expect(rows.filter({ hasText: 'SHELL GÁLDAR' })).toContainText('32,15')
+  await expect(page.locator('.plans__table tfoot')).toContainText('Lote: 10 albaranes en 5 facturas')
 })
 
 test('crea los borradores y descarga PDF y CSV', async () => {
-  await page.getByRole('button', { name: 'Crear 2 borradores' }).click()
+  await page.getByRole('button', { name: 'Crear 5 borradores' }).click()
   await expect(page.getByRole('heading', { name: 'Borradores creados' })).toBeVisible()
 
   const [csv] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Descargar resumen/ }).click()])
   const text = new TextDecoder().decode(await bytesOf(csv))
-  expect(text).toContain('06125;30/11/2026;Cliente DISA (PRUEBA);DISA;LA ALDEA;104251;18/11/2026;;GASOLEO A;52,10;1,329;69,24;;;69,24')
-  expect(text).toContain('TOTAL LOTE;2 facturas;;3 albaranes nuevos;;;173,08')
+  expect(text).toContain('Cliente DISA (PRUEBA);TAMARACEITE;4102/4103;68,85')
+  expect(text).toContain('Cliente Shell (PRUEBA);SHELL AGÜIMES;4110;1.031,15')
 
   const [zip] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Descargar PDF (ZIP)' }).click()])
   const files = unzipSync(await bytesOf(zip))
-  expect(Object.keys(files).sort()).toEqual(['Borrador_06125.pdf', 'Borrador_06126.pdf'])
-  const aldea = await pdfText(files['Borrador_06125.pdf']!)
-  expect(aldea).toContain('LA ALDEA')
-  expect(aldea).toContain('ALBARÁN 104233')
-  expect(aldea).toContain('ALBARÁN 104251')
-  expect(aldea).toContain('129,31')
-  const shell = await pdfText(files['Borrador_06126.pdf']!)
-  expect(shell).toContain('SHELL LA ALDEA')
-  expect(shell).toContain('ALBARÁN S-55817')
+  expect(Object.keys(files)).toHaveLength(5)
+  const texts = await Promise.all(Object.values(files).map(pdfText))
+  const arucas = texts.find((item) => item.includes('ARUCAS'))!
+  for (const value of ['ALBARÁN 4107', 'ALBARÁN 4122', 'ALBARÁN 4123', '31,25']) expect(arucas).toContain(value)
 })
 
-test('volver a subir un albarán ya facturado se bloquea', async () => {
+test('volver a subir una foto ya facturada se bloquea', async () => {
   await page.getByRole('button', { name: 'Importar otro lote' }).click()
   await page.locator('input[type=file]').setInputFiles([`${FIXTURES}/disa-la-aldea.png`])
-  await expect(page.locator('article.receipt')).toHaveCount(1, { timeout: 60_000 })
-  // Es la misma imagen de un albarán ya facturado: se marca y no entra en ninguna factura.
+  await expect(cards()).toHaveCount(1, { timeout: 40_000 })
   await expect(page.getByText('Es la misma imagen que ya facturado (disa-la-aldea.png).')).toBeVisible()
   await expect(page.locator('.plans__table')).toHaveCount(0)
 })

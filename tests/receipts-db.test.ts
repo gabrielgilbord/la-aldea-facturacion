@@ -12,9 +12,7 @@ const receipt = (id: string, number: string): Receipt => ({
   id, batchId: 'lote', fileName: `${id}.png`, fileType: 'image/png', fileHash: `h-${id}`, status: 'extracted',
   error: '', rawText: '', method: 'ocr', invoiceId: null, createdAt: '2026-12-01T00:00:00Z', updatedAt: '',
   data: {
-    kind: 'albaran', number, date: '2026-11-03', brand: 'DISA', station: 'La Aldea', plate: '', lines: [],
-    base: null, taxes: [], total: 6007,
-    confidence: { kind: 95, number: 95, date: 95, brand: 95, station: 90, plate: 100, base: 0, taxes: 0, total: 95 },
+    number, station: 'La Aldea', total: 6007, month: '2026-11', confidence: { number: 95, station: 90, total: 95 },
   },
 })
 

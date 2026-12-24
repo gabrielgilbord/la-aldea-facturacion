@@ -3,9 +3,9 @@ import { BUSINESS_CLIENT_ID, BUSINESS_ISSUER, businessClient, withBusinessSettin
 import { completeSettings, defaultSettings, emptyIssuer } from '@/domain/factories'
 import { nowIso } from '@/domain/ids'
 import { nextNumber, numberKey } from '@/domain/numbering'
-import type { Receipt } from '@/domain/receipts/types'
+import { upgradeReceipt, type Receipt } from '@/domain/receipts/types'
 import type { Client, Invoice, Issuer, Logo, Series, Settings } from '@/domain/types'
-import { database, type FacturacionDB, type ReceiptFile, type StoredInvoice } from './db'
+import { database, type FacturacionDB, type ReceiptFile, type StoredInvoice, type AiAccess } from './db'
 
 export class DuplicateNumberError extends Error {
   constructor(public readonly number: string) {
@@ -151,7 +151,7 @@ export async function saveInvoiceWithReceipts(
 }
 
 export async function loadReceipts(): Promise<Receipt[]> {
-  return (await database()).getAll('receipts')
+  return (await (await database()).getAll('receipts')).map(upgradeReceipt)
 }
 
 export type ReceiptFileInput = Omit<ReceiptFile, 'id'>
@@ -213,6 +213,16 @@ export async function saveLogo(logo: Logo): Promise<void> {
   await (await database()).put('logos', plain(logo))
 }
 
+export async function saveAiAccess(access: AiAccess | null): Promise<void> {
+  const db = await database()
+  if (access) await db.put('config', plain(access), 'ai')
+  else await db.delete('config', 'ai')
+}
+
+export async function loadAiAccess(): Promise<AiAccess | null> {
+  return ((await (await database()).get('config', 'ai')) as AiAccess | undefined) ?? null
+}
+
 /** Copia de lo que se está escribiendo, por si se cierra la ventana sin guardar. */
 export async function saveRecovery(invoice: Invoice | null): Promise<void> {
   const db = await database()
@@ -228,10 +238,13 @@ export async function loadRecovery(): Promise<Invoice | null> {
 export async function replaceAll(snapshot: Snapshot | null): Promise<void> {
   const tx = (await database()).transaction(['config', 'clients', 'logos', 'invoices'], 'readwrite')
   const config = tx.objectStore('config')
+  // Restaurar una copia no desactiva la IA; borrar todo, sí.
+  const access = snapshot ? await config.get('ai') : undefined
   const operations: Promise<unknown>[] = [
     config.clear(), tx.objectStore('clients').clear(),
     tx.objectStore('logos').clear(), tx.objectStore('invoices').clear(),
   ]
+  if (access) operations.push(config.put(access, 'ai'))
   if (snapshot) {
     operations.push(config.put(plain(snapshot.issuer), 'issuer'))
     operations.push(config.put(plain(snapshot.settings), 'settings'))

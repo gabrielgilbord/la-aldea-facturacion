@@ -1,222 +1,252 @@
-import { isValidDate } from '../periods'
-import { parseCents, parseLitres, parsePercent, parseUnitPrice } from './quantities'
-import { schemaErrors } from './schema'
-import type { Brand, Confidence, DocumentKind, ReceiptData, ReceiptLine, ReceiptTax } from './types'
+import type { Cents } from '../types'
+import { parseCents } from './quantities'
+import { rowsOf, splitByAnchors, unionBox, type Anchor, type Box, type ReadLine, type ReadWord } from './split'
+import { matchKnownStation, stationKey } from './stations'
+import { emptyReading, RECEIPT_FIELDS, type Confidence, type ReceiptReading } from './types'
 
-/** Una palabra leída y lo seguro que está el lector de ella (0-100). */
-export interface ReadWord { text: string; confidence: Confidence }
-export interface ReadLine { words: ReadWord[] }
-
-/**
- * Texto de un documento, venga del OCR o de la capa de texto de un PDF.
- * En un PDF con texto, cada palabra llega con confianza alta.
- */
+/** Texto de una foto o página, venga del OCR o de la capa de texto de un PDF. */
 export interface ReadText { lines: ReadLine[] }
 
 export class ExtractionError extends Error {}
 
-const NUMBER = String.raw`-?\d{1,3}(?:\.\d{3})*(?:[.,]\d+)?|-?\d+(?:[.,]\d+)?`
-const PRODUCT = /\b(GAS[OÓ]LEO|GASOIL|DI[EÉ]SEL|SIN\s*PLOMO|S\/?\s*PLOMO|GASOLINA|ADBLUE|AD\s*BLUE|BIODI[EÉ]SEL|V-?\s*POWER|FUELSAVE|EFITEC|SP\s*9[58]|G\.?\s*A\b)/i
+/** Un albarán encontrado en la foto y el trozo que ocupa. */
+export interface FoundReceipt { reading: ReceiptReading; lines: ReadLine[]; box: Box }
 
 const lineText = (line: ReadLine) => line.words.map((word) => word.text).join(' ')
 const fold = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toUpperCase()
 
-/** Confianza de un trozo de texto: la de la palabra menos segura que lo forma. */
-function confidenceOf(line: ReadLine, fragment: string): Confidence {
-  const pieces = fragment.split(/\s+/).filter(Boolean)
-  const scores = pieces.map((piece) => {
-    const word = line.words.find((item) => item.text.includes(piece) || piece.includes(item.text))
-    return word?.confidence ?? 0
+/** Palabras que ocupan las posiciones `from`-`to` del texto de la línea. */
+function wordsBetween(line: ReadLine, from: number, to: number): ReadWord[] {
+  let position = 0
+  return line.words.filter((word) => {
+    const start = position
+    position += word.text.length + 1
+    return start < to && start + word.text.length > from
   })
-  return scores.length ? Math.round(Math.min(...scores)) : 0
 }
+const lowest = (words: ReadWord[]): Confidence =>
+  words.length ? Math.round(Math.min(...words.map((word) => word.confidence))) : 0
 
-interface Found { value: string; line: ReadLine; confidence: Confidence }
+// ---------- Número ----------
 
-/** Primera línea que cumple el patrón; devuelve el grupo `group`. */
-function find(lines: ReadLine[], pattern: RegExp, group = 1, from: 'first' | 'last' = 'first'): Found | null {
-  const ordered = from === 'first' ? lines : [...lines].reverse()
-  for (const line of ordered) {
-    const match = pattern.exec(fold(lineText(line)))
-    const raw = match?.[group]
-    if (!raw) continue
-    // El patrón se aplica al texto sin tildes; se recupera el original por posición.
-    const original = lineText(line)
-    const start = match.index + match[0].indexOf(raw)
-    const value = original.slice(start, start + raw.length).trim()
-    return { value, line, confidence: confidenceOf(line, value) }
+const REF = String.raw`((?:[A-Z]{1,3}\s?-\s?|[A-Z])?\d[\dA-Z]*(?:\s?[/-]\s?\d+)*)`
+/** Lo que hay entre la palabra y el número: «Nº», «N.:», «NUM.», y cómo lo lee a veces el OCR («N2», «N*»). */
+const NUMBER_SIGN = String.raw`(?:\s*(?:DE\s+(?:ENTREGA|VENTA)|N[2%?*]\s|NUM(?:ERO)?\b|N?[ºO°]?(?=[\s.:*#"'º°-]|\d)))?[\s.:*#"'º°=_-]*`
+const ALBARAN = String.raw`\b[A4][L1I]BAR[A4][NM](?:ES)?\b`
+const LABELS = [
+  ALBARAN,
+  // Solo si en la foto no pone «albarán» en ningún sitio.
+  String.raw`\b(?:TICKET|FACTURA|N\.?\s*DOC(?:UMENTO)?|DOCUMENTO)\b`,
+  String.raw`\bN(?:[º°]|UM(?:ERO)?\b)`,
+]
+const isDate = (value: string) => /^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$/.test(value)
+
+interface NumberFound extends Anchor { confidence: Confidence }
+
+function numberAt(line: ReadLine, match: RegExpExecArray | RegExpMatchArray): NumberFound | null {
+  const raw = match[1]!
+  const start = match.index! + match[0].lastIndexOf(raw)
+  const value = raw.replace(/\s/g, '')
+  const rest = fold(lineText(line)).slice(start + raw.length)
+  if (isDate(value) || value.replace(/\D/g, '').length < 2 || /^[.,]\d/.test(rest)) return null
+  const words = wordsBetween(line, match.index!, start + raw.length)
+  return {
+    number: value, box: unionBox(words.map((word) => word.box)),
+    confidence: lowest(wordsBetween(line, start, start + raw.length)),
   }
-  return null
 }
 
-function readDate(lines: ReadLine[]): Found & { iso: string } | null {
-  const pattern = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})\b/
-  const labelled = lines.filter((line) => /FECHA|F\.\s*EMISION/.test(fold(lineText(line))))
-  for (const line of [...labelled, ...lines]) {
-    const match = pattern.exec(lineText(line))
-    if (!match) continue
-    const year = match[3]!.length === 2 ? `20${match[3]}` : match[3]!
-    const iso = `${year}-${match[2]!.padStart(2, '0')}-${match[1]!.padStart(2, '0')}`
-    if (!isValidDate(iso)) continue
-    return { value: match[0], iso, line, confidence: confidenceOf(line, match[0]) }
+/** Todos los números de albarán de la foto, sin repetir el que salga dos veces. */
+function findNumbers(lines: ReadLine[]): NumberFound[] {
+  for (const label of LABELS) {
+    const found: NumberFound[] = []
+    lines.forEach((line, index) => {
+      const text = fold(lineText(line))
+      const before = found.length
+      for (const match of text.matchAll(new RegExp(label + NUMBER_SIGN + REF, 'g'))) {
+        const number = numberAt(line, match)
+        if (number) found.push(number)
+      }
+      // «ALBARÁN» de título y el número justo debajo.
+      const title = new RegExp(label).exec(text)
+      const next = lines[index + 1]
+      if (found.length > before || !title || !next) return
+      const below = new RegExp(`^${NUMBER_SIGN}${REF}(?=\\s|$)`).exec(fold(lineText(next)))
+      const number = below && numberAt(next, below)
+      if (number) {
+        const titleBox = unionBox(wordsBetween(line, title.index, title.index + title[0].length).map((word) => word.box))
+        found.push({ ...number, box: unionBox([titleBox, number.box]) })
+      }
+    })
+    const unique = new Map<string, NumberFound>()
+    for (const item of found) {
+      const previous = unique.get(item.number)
+      if (!previous) unique.set(item.number, item)
+      else previous.confidence = Math.max(previous.confidence, item.confidence)
+    }
+    if (unique.size) return [...unique.values()]
   }
-  return null
+  return []
 }
 
-function readBrand(lines: ReadLine[]): { brand: Brand | null; confidence: Confidence } {
-  const disa = find(lines, /\b(DISA)\b/)
-  const shell = find(lines, /\b(SHELL)\b/)
-  if (disa && shell) return { brand: null, confidence: 0 }
-  if (disa) return { brand: 'DISA', confidence: disa.confidence }
-  if (shell) return { brand: 'SHELL', confidence: shell.confidence }
-  return { brand: null, confidence: 0 }
-}
+// ---------- Precio ----------
 
-/**
- * Nombre de la estación: la línea que dice «estación de servicio», «E.S.»,
- * «área de servicio» o «gasolinera». Es una deducción, así que la confianza
- * nunca pasa de 90 y basta un carácter dudoso para que se marque en rojo.
- */
-function readStation(lines: ReadLine[]): Found | null {
-  const found = find(lines, /((?:ESTACION(?:ES)?\s+DE\s+SERVICIO|AREA\s+DE\s+SERVICIO|GASOLINERA|\bE\s*\.\s*S\s*\.|\bEE\s*\.\s*SS\s*\.).*)$/)
-  return found && { ...found, confidence: Math.min(found.confidence, 90) }
-}
+const AMOUNT = /(?<![\d.,/-])(\d{1,3}(?:\.\d{3})+|\d+)\s?[.,]\s?(\d{2})(?![.,/-]?\d)(?!\s*%)/g
 
-/** Números al final de una línea de producto: litros, precio e importe. */
-function readProductLine(line: ReadLine): ReceiptLine | null {
+interface AmountFound { value: Cents; confidence: Confidence }
+
+function amountsIn(line: ReadLine): AmountFound[] {
   const text = lineText(line)
-  const product = PRODUCT.exec(fold(text))
-  if (!product) return null
-  const after = product.index + product[0].length
-  // Solo cuentan los números con decimales: «SIN PLOMO 95» lleva un número que es del nombre.
-  const decimals = [...text.slice(after).matchAll(new RegExp(String.raw`(?:^|\s)(${NUMBER})(?=\s|$)`, 'g'))]
-    .map((match) => ({ value: match[1]!, index: after + match.index + match[0].indexOf(match[1]!) }))
-    .filter((item) => /[.,]\d+$/.test(item.value))
-  const name = text.slice(0, decimals[0]?.index ?? text.length).trim().replace(/\s+/g, ' ')
-  let litres: string | undefined
-  let price: string | undefined
-  let amount: string | undefined
-  // El precio por litro lleva tres decimales y empieza por una sola cifra; el importe, dos decimales.
-  const values = decimals.map((item) => item.value)
-  const priceIndex = values.findIndex((value) => /^\d[.,]\d{3}$/.test(value))
-  if (priceIndex >= 0) {
-    price = values[priceIndex]
-    litres = values[priceIndex - 1]
-    amount = values[priceIndex + 1]
-  } else if (values.length >= 2) {
-    litres = values[0]
-    amount = values.at(-1)
-  }
-  if (amount && !/[.,]\d{2}$/.test(amount)) amount = undefined
-  const conf = (value: string | undefined) => (value ? confidenceOf(line, value) : 0)
-  return {
-    product: name,
-    litres: litres ? parseLitres(litres) : null,
-    unitPrice: price ? parseUnitPrice(price) : null,
-    amount: amount ? parseCents(amount) : null,
-    confidence: { product: confidenceOf(line, name), litres: conf(litres), unitPrice: conf(price), amount: conf(amount) },
-  }
+  return [...text.matchAll(AMOUNT)].flatMap((match) => {
+    const value = parseCents(`${match[1]!.replace(/\./g, '')},${match[2]}`)
+    return value === null ? [] : [{ value, confidence: lowest(wordsBetween(line, match.index, match.index + match[0].length)) }]
+  })
 }
 
-/** Formato en columna: «LITROS: 45,20», «PRECIO: 1,329», «IMPORTE: 60,07» en líneas sueltas. */
-function readLabelledLine(lines: ReadLine[]): ReceiptLine | null {
-  const litres = find(lines, new RegExp(String.raw`\b(?:LITROS|LTS?|CANTIDAD)\b\.?\s*:?\s*(${NUMBER})`))
-  const price = find(lines, new RegExp(String.raw`\b(?:PRECIO|P\.?\s*U(?:NIT)?)\b[^0-9]*(${NUMBER})`))
-  if (!litres && !price) return null
-  const product = lines.map((line) => PRODUCT.exec(fold(lineText(line)))?.[0]).find(Boolean) ?? ''
-  const amount = find(lines, new RegExp(String.raw`\bIMPORTE\b\s*:?\s*(${NUMBER})`))
-  return {
-    product,
-    litres: litres ? parseLitres(litres.value) : null,
-    unitPrice: price ? parseUnitPrice(price.value) : null,
-    amount: amount ? parseCents(amount.value) : null,
-    confidence: {
-      product: product ? 80 : 0,
-      litres: litres?.confidence ?? 0, unitPrice: price?.confidence ?? 0, amount: amount?.confidence ?? 0,
-    },
+function findTotal(lines: ReadLine[], words: ReadWord[]): AmountFound | null {
+  // Primero las líneas del OCR; si «TOTAL» quedó separado de su importe, las filas rehechas por altura.
+  const groups = [lines, rowsOf(words)]
+  const labels = [
+    /\bTOTAL\s+(?:A\s+PAGAR|ALBARAN|FACTURA|EUR|€)/,
+    /(?<!\bSUB[\s-]?)\bT[O0]TAL\b(?!\s+(?:LITROS|UNID|BULTOS|PIEZAS|BASE|IGIC|IVA))/,
+    /\b(?:IMPORTE|PRECIO)\b/,
+  ]
+  for (const label of labels) {
+    for (const group of groups) {
+      for (const line of [...group].reverse()) {
+        if (!label.test(fold(lineText(line)))) continue
+        const amount = amountsIn(line).at(-1)
+        if (amount) return amount
+      }
+    }
   }
+  // Sin rótulo solo vale si no hay duda de cuál es: con varios importes se deja vacío.
+  // Y si hay un «TOTAL» que no se ha podido leer, ningún otro importe lo sustituye.
+  if (lines.some((line) => labels[1]!.test(fold(lineText(line))))) return null
+  const amounts = lines.flatMap(amountsIn)
+  const single = new Set(amounts.map((item) => item.value)).size === 1 ? amounts[0]! : null
+  return single && { ...single, confidence: Math.min(single.confidence, 60) }
 }
 
-function readTaxes(lines: ReadLine[]): { taxes: ReceiptTax[]; confidence: Confidence } {
-  const taxes: ReceiptTax[] = []
-  let confidence = 100
-  const pattern = new RegExp(String.raw`\b(IGIC|IVA|I\.G\.I\.C\.|I\.V\.A\.)\b\s*\(?\s*(${NUMBER})?\s*%?\s*\)?\s*:?\s*(${NUMBER})?\s*(?:EUR|€)?\s*$`)
-  for (const line of lines) {
-    const text = lineText(line)
-    const match = pattern.exec(fold(text))
-    if (!match) continue
-    const label = match[1]!.replace(/\./g, '')
-    const rate = match[2] ? parsePercent(match[2]) : null
-    const amount = match[3] && /[.,]\d{2}$/.test(match[3]) ? parseCents(match[3]) : null
-    taxes.push({ label, rate, amount })
-    confidence = Math.min(confidence, confidenceOf(line, [match[2], match[3]].filter(Boolean).join(' ')), amount === null ? 0 : 100)
+// ---------- Tienda ----------
+
+const STATION_LABELS = [
+  /\b(?:ESTACION(?:ES)?\s+DE\s+SERVICIOS?|AREA\s+DE\s+SERVICIO|GASOLINERA)\b[\s:.-]*(.*)$/,
+  /(?:^|[\s:])E\s?\.\s?S\s?\.?(?=[\s:])[\s:.-]*(.*)$/,
+  /\b(?:TIENDA|CENTRO(?:\s+DE\s+TRABAJO)?|DESTINO|ESTACION|ENTREGAR?\s+EN|LUGAR\s+DE\s+ENTREGA|ESTABLECIMIENTO)\b\s*[:.-]*\s*(.*)$/,
+]
+const CLIENT_LABEL = /\b(?:CLIENTE|SR(?:ES)?\.|NOMBRE)\s*[:.-]*\s*(.*)$/
+/** Lo que ya no es nombre de tienda aunque vaya en la misma línea. */
+const STOP = /\s*(?:[|]|\b(?:FECHA|ALBARAN|TEL(?:EFONO|F)?|TFNO|C\.?I\.?F|N\.?I\.?F|HORA|TOTAL)\b|N[º°]).*$/
+/** Razones sociales y rótulos que llevan la marca pero no dicen la tienda. */
+const COMPANY = /\b(?:RED|GRUPO|PETROL\w*|ESPANA|S\s?\.?\s?[AL]\s?\.?(?:\s?U\s?\.?)?|PRODALCA|REPOSTERIA)(?=\W|$)/
+
+interface StationFound { name: string; confidence: Confidence }
+
+function cleanLabel(line: ReadLine, start: number): StationFound | null {
+  const original = lineText(line)
+  const cut = STOP.exec(fold(original).slice(start))
+  let end = cut ? start + cut.index : original.length
+  // Manchas del borde del papel leídas como una o dos letras sueltas.
+  for (const word of wordsBetween(line, start, end).reverse()) {
+    if (word.confidence >= 50 || word.text.length > 2) break
+    end = original.lastIndexOf(word.text, end - 1)
   }
-  return { taxes, confidence: taxes.length ? confidence : 0 }
+  const name = original.slice(start, end).replace(/^[^\p{L}]+|[^\p{L}\d)]+$/gu, '')
+    // «gú» ante e o i no existe en español: es una «gü» mal leída (Agüimes, Güímar).
+    .replace(/(g)ú(?=[eiéí])/gi, (match, g: string) => g + (match.endsWith('Ú') ? 'Ü' : 'ü'))
+  if (!/\p{L}{2}/u.test(name)) return null
+  return { name, confidence: lowest(wordsBetween(line, start, end).filter((word) => /[\p{L}\d]/u.test(word.text))) }
 }
+
+function findStation(lines: ReadLine[], known: readonly string[]): StationFound | null {
+  const all = fold(lines.map(lineText).join('\n'))
+  const isShell = /\bSHELL\b/.test(all) && !/\bDISA\b/.test(all)
+  const finish = (found: StationFound): StationFound | null => {
+    if (!stationKey(found.name)) return null
+    const name = isShell && !/shell/i.test(found.name) ? `SHELL ${found.name}` : found.name
+    // Si ya se ha facturado a esa tienda, se usa su nombre, con sus tildes.
+    const match = matchKnownStation(name, known)
+    if (!match) return { name, confidence: found.confidence }
+    return { name: match.name, confidence: match.exact ? Math.max(found.confidence, 90) : Math.min(found.confidence, 80) }
+  }
+  const labelled = (pattern: RegExp): StationFound | null => {
+    for (const [index, line] of lines.entries()) {
+      const text = fold(lineText(line))
+      const match = pattern.exec(text)
+      if (!match) continue
+      const here = cleanLabel(line, text.length - match[1]!.length)
+      const next = lines[index + 1]
+      const found = here ?? (next ? cleanLabel(next, 0) : null)
+      if (!found || COMPANY.test(fold(found.name))) continue
+      const result = finish(found)
+      if (result) return result
+    }
+    return null
+  }
+
+  for (const pattern of STATION_LABELS) {
+    const found = labelled(pattern)
+    if (found) return found
+  }
+  // Una tienda conocida escrita en cualquier parte. «M La Aldea» es quien emite, no la tienda.
+  const candidates = lines.filter((line) => !/REPOSTERIA|\bM\W{0,3}LA\s+ALDEA\b/.test(fold(lineText(line))))
+  for (const line of candidates) {
+    const match = matchKnownStation(isShell ? `SHELL ${lineText(line)}` : lineText(line), known, true)
+    if (match) return { name: match.name, confidence: match.exact ? Math.max(86, lowest(line.words)) : 75 }
+  }
+  // «DISA Tamaraceite», «Shell Gáldar».
+  for (const line of candidates) {
+    const text = fold(lineText(line))
+    if (!/\b(?:DISA|SHELL)\b/.test(text) || COMPANY.test(text)) continue
+    const found = cleanLabel(line, 0)
+    const result = found && finish(found)
+    if (result) return { ...result, confidence: Math.min(result.confidence, 90) }
+  }
+  return labelled(CLIENT_LABEL)
+}
+
+// ---------- Conjunto ----------
+
+/** Por debajo de esto lo leído no es fiable ni como propuesta: se deja vacío. */
+const UNREADABLE: Confidence = 30
 
 /**
- * Convierte el texto leído en los campos de un albarán. No inventa nada: lo que
- * no se encuentra queda vacío y con confianza 0, para que se marque al revisar.
+ * Busca los albaranes de una foto y saca de cada uno el número, la tienda y el
+ * precio. No inventa nada: lo que no se encuentra queda vacío y con confianza 0.
  */
-export function parseReceiptText(read: ReadText): ReceiptData {
+export function parseReceipts(read: ReadText, known: readonly string[] = []): FoundReceipt[] {
   const lines = read.lines.filter((line) => line.words.length)
-  const all = fold(lines.map(lineText).join('\n'))
-  if (!all.trim()) throw new ExtractionError('No se ha leído ningún texto. Prueba con una foto más nítida.')
-
-  const kind: DocumentKind = /\bFACTURA\b/.test(all) && !/\bALBARAN\b/.test(all) ? 'factura' : 'albaran'
-  const kindConfidence = /\b(FACTURA|ALBARAN)\b/.test(all) ? 95 : 50
-
-  const number = find(lines, /\b(?:ALBARAN|FACTURA|TICKET|N\.?\s*DOC(?:UMENTO)?)\b\s*(?:N[.ºO°]*\s*)?[:#]?\s*([A-Z0-9][A-Z0-9/-]{2,})/)
-  const date = readDate(lines)
-  const brand = readBrand(lines)
-  const station = readStation(lines)
-  const plate = find(lines, /\b(?:MATRICULA|VEHICULO|MAT)\b\.?\s*:?\s*(\d{4}\s?-?\s?[A-Z]{3}|[A-Z]{1,2}\s?-?\s?\d{4}\s?-?\s?[A-Z]{0,2})\b/)
-
-  let productLines = lines.map(readProductLine).filter((line): line is ReceiptLine => line !== null)
-  // Si la línea del producto no traía cantidades, se buscan en formato de etiqueta.
-  if (!productLines.some((line) => line.litres !== null || line.amount !== null)) {
-    const labelled = readLabelledLine(lines)
-    if (labelled) productLines = [labelled]
-  }
-
-  const base = find(lines, new RegExp(String.raw`\bBASE(?:\s+IMPONIBLE)?\b\s*:?\s*(${NUMBER})\s*(?:EUR|€)?\s*$`))
-  const { taxes, confidence: taxConfidence } = readTaxes(lines)
-  const total = find(
-    lines, new RegExp(String.raw`\bTOTAL\b(?!\s+LITROS)(?:\s+A\s+PAGAR|\s+FACTURA|\s+ALBARAN)?\s*:?\s*(${NUMBER})\s*(?:EUR|€)?\s*$`),
-    1, 'last',
-  )
-  const cents = (found: Found | null) => (found && /[.,]\d{2}$/.test(found.value) ? parseCents(found.value) : null)
-
-  const data: ReceiptData = {
-    kind,
-    number: number?.value.replace(/\s+/g, '').toUpperCase() ?? '',
-    date: date?.iso ?? '',
-    brand: brand.brand,
-    station: station?.value ?? '',
-    plate: plate?.value.replace(/\s+/g, '').toUpperCase() ?? '',
-    lines: productLines,
-    base: cents(base),
-    taxes,
-    total: cents(total),
-    confidence: {
-      kind: kindConfidence,
-      number: number?.confidence ?? 0,
-      date: date?.confidence ?? 0,
-      brand: brand.confidence,
-      station: station?.confidence ?? 0,
-      // Que no aparezca matrícula no es un error: muchos albaranes no la llevan.
-      plate: plate ? plate.confidence : 100,
-      base: cents(base) === null ? 0 : base!.confidence,
-      taxes: taxConfidence,
-      total: cents(total) === null ? 0 : total!.confidence,
-    },
-  }
-  return validated(data)
+  if (!lines.length) throw new ExtractionError('No se ha leído ningún texto. Prueba con una foto más nítida.')
+  return splitByAnchors(lines, findNumbers(lines)).map((group) => {
+    const words = group.flatMap((line) => line.words)
+    const clear = <T extends { confidence: Confidence }>(found: T | null | undefined) =>
+      (found && found.confidence >= UNREADABLE ? found : null)
+    const number = clear(findNumbers(group)[0])
+    const station = clear(findStation(group, known))
+    const total = clear(findTotal(group, words))
+    return {
+      lines: group,
+      box: unionBox(words.map((word) => word.box)),
+      reading: {
+        number: number?.number ?? '', station: station?.name.replace(/\s+/g, ' ').trim() ?? '', total: total?.value ?? null,
+        confidence: {
+          number: number?.confidence ?? 0, station: station?.confidence ?? 0, total: total?.confidence ?? 0,
+        },
+      },
+    }
+  })
 }
 
-/** Garantiza que la salida cumple el esquema antes de guardarla. */
-export function validated(data: unknown): ReceiptData {
-  const errors = schemaErrors(data)
-  if (errors.length) throw new ExtractionError(`La extracción no cumple el formato esperado: ${errors.slice(0, 3).join('; ')}`)
-  return data as ReceiptData
+/** Junta varias lecturas del mismo albarán: de cada dato, la más segura. */
+export function mergeReadings(readings: readonly ReceiptReading[]): ReceiptReading {
+  const best = emptyReading()
+  for (const reading of readings) {
+    for (const field of RECEIPT_FIELDS) {
+      if (reading.confidence[field] <= best.confidence[field]) continue
+      Object.assign(best, { [field]: reading[field] })
+      best.confidence[field] = reading.confidence[field]
+    }
+  }
+  return best
 }

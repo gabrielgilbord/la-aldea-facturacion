@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { FileUp } from '@lucide/vue'
+import { FileUp, Plus } from '@lucide/vue'
 import { computed, onMounted, ref, shallowRef } from 'vue'
+import AiPanel from '@/components/AiPanel.vue'
 import ReceiptReview from '@/components/ReceiptReview.vue'
 import { useDocuments } from '@/composables/useDocuments'
 import { downloadFile } from '@/documents/files'
 import { describeStorageError } from '@/data/repository'
+import type { Settings } from '@/domain/types'
 import { formatEuro, formatRate } from '@/domain/money'
 import { monthName, today } from '@/domain/periods'
+import { previousMonth } from '@/domain/stats'
 import type { InvoicePlan } from '@/domain/receipts/grouping'
 import { summarize } from '@/domain/receipts/grouping'
 import { batchCsv } from '@/domain/receipts/summary'
-import { BRANDS, BRAND_NAMES, type Brand, type Receipt, type ReceiptData } from '@/domain/receipts/types'
+import { BRANDS, BRAND_NAMES, type Brand, type Receipt } from '@/domain/receipts/types'
 import type { Invoice } from '@/domain/types'
 import { ACCEPT_ATTRIBUTE, isAccepted } from '@/import/files'
 import { useDataStore } from '@/stores/data'
@@ -33,13 +36,21 @@ onMounted(async () => {
 
 // Ajustes de la importación: a quién se factura cada marca y con qué serie.
 const fuel = computed(() => data.settings.fuelImport)
-async function setClient(brand: Brand, event: Event) {
+// Uno detrás de otro y sobre lo último guardado: cambiar dos seguidos no deshace el primero.
+let savingFuel: Promise<unknown> = Promise.resolve()
+function saveFuel(update: (current: Settings['fuelImport']) => Settings['fuelImport']) {
+  const saving = savingFuel.then(() => data.saveSettings({ fuelImport: update(fuel.value) }))
+  savingFuel = saving.catch((error: unknown) => ui.error(describeStorageError(error)))
+}
+function setClient(brand: Brand, event: Event) {
   const value = (event.target as HTMLSelectElement).value || null
-  await data.saveSettings({ fuelImport: { ...fuel.value, clientIds: { ...fuel.value.clientIds, [brand]: value } } })
+  saveFuel((current) => ({ ...current, clientIds: { ...current.clientIds, [brand]: value } }))
 }
-async function setSeries(event: Event) {
-  await data.saveSettings({ fuelImport: { ...fuel.value, seriesId: (event.target as HTMLSelectElement).value } })
+function setSeries(event: Event) {
+  const seriesId = (event.target as HTMLSelectElement).value
+  saveFuel((current) => ({ ...current, seriesId }))
 }
+const needsSetup = !data.clients.length || BRANDS.some((brand) => !data.clientById.has(fuel.value.clientIds[brand] ?? ''))
 const tax = computed(() => data.settings.defaultTax)
 const taxText = computed(() => {
   const value = tax.value
@@ -60,10 +71,11 @@ async function add(list: FileList | File[] | null | undefined) {
   }
   if (!accepted.length) return
   try {
-    const added = await store.addFiles(accepted)
-    ui.ok(added === 1 ? 'Leído 1 documento. Revísalo abajo.' : `Leídos ${added} documentos. Revísalos abajo.`)
+    const { added, cutOff } = await store.addFiles(accepted)
+    const found = added === 1 ? 'Encontrado 1 albarán' : `Encontrados ${added} albaranes`
+    ui.ok(cutOff ? `${found}. ${cutOff === 1 ? 'Otro sale cortado y no se ha incluido' : `Otros ${cutOff} salen cortados y no se han incluido`}` : found)
   } catch (error) {
-    ui.error(describeStorageError(error))
+    ui.error(error instanceof Error && error.name === 'AiError' ? error.message : describeStorageError(error))
   } finally {
     if (input.value) input.value.value = ''
   }
@@ -73,24 +85,39 @@ function onDrop(event: DragEvent) {
   void add(event.dataTransfer?.files)
 }
 
-// Revisión.
-const onlyPending = ref(false)
-const needsReview = (receipt: Receipt) =>
-  store.issues.get(receipt.id)?.some((issue) => issue.level === 'error') || receipt.status === 'failed'
-const shown = computed(() => (onlyPending.value ? store.batch.filter(needsReview) : store.batch))
-const blocked = computed(() => store.batch.filter(needsReview).length)
+// Revisión: agrupada por foto, porque en una puede haber varios.
+const photos = computed(() => {
+  const groups = new Map<string, { name: string; items: { receipt: Receipt; position: number }[] }>()
+  store.batch.forEach((receipt, index) => {
+    const key = receipt.fileHash.replace(/#\d+(\+.*)?$|\+.*$/, '') + receipt.fileName
+    const group = groups.get(key) ?? { name: receipt.fileName, items: [] }
+    group.items.push({ receipt, position: index + 1 })
+    groups.set(key, group)
+  })
+  return [...groups.values()]
+})
+const blocked = computed(() => store.batch.length - store.ready.length)
+const months = computed(() => {
+  const list: string[] = []
+  let month = today().slice(0, 7)
+  for (let count = 0; count < 12; count += 1) {
+    list.push(month)
+    month = previousMonth(month)
+  }
+  return list.includes(store.month) ? list : [...list, store.month]
+})
 
-async function save(receipt: Receipt, next: ReceiptData, touched: string[]) {
+async function run(action: Promise<void>) {
   try {
-    await store.correct(receipt, next, touched)
+    await action
   } catch (error) {
     ui.error(describeStorageError(error))
   }
 }
 async function discard(receipt: Receipt) {
   const answer = await ui.ask({
-    title: 'Descartar este documento', message: `«${receipt.fileName}» no entrará en ninguna factura y se borrará su imagen.`,
-    confirm: 'Descartar', danger: true,
+    title: receipt.data.number ? `Quitar el albarán ${receipt.data.number}` : 'Quitar este albarán', message: 'No entrará en ninguna factura.',
+    confirm: 'Quitar', danger: true,
   })
   if (answer !== 'confirm') return
   try {
@@ -111,8 +138,9 @@ const created = shallowRef<{ plans: InvoicePlan[]; invoices: Invoice[] } | null>
 async function create() {
   if (creating.value || !store.plans.length || missingClient.value.length) return
   creating.value = true
-  const plans = store.plans
   try {
+    await Promise.all([store.settled(), savingFuel])
+    const plans = store.plans
     const invoices = await store.createInvoices(plans)
     created.value = { plans, invoices }
     ui.ok(invoices.length === 1 ? 'Creado 1 borrador.' : `Creados ${invoices.length} borradores.`)
@@ -141,36 +169,11 @@ function startOver() {
     <header class="page__head">
       <div>
         <h1>Importar albaranes</h1>
-        <p class="soft">Fotos o PDF de albaranes y facturas de DISA y Shell. Se leen en este navegador: no se envían a ningún sitio.</p>
+        <p class="soft">Haz una foto y se leen el número, la tienda y el precio. Puede haber varios albaranes en la misma foto.</p>
       </div>
     </header>
 
     <div v-if="failure" class="notice notice--error" role="alert"><span>{{ failure }}</span></div>
-
-    <section class="panel panel--body setup" aria-labelledby="ajustes-importacion">
-      <h2 id="ajustes-importacion">A quién y cómo se factura</h2>
-      <div class="setup__grid">
-        <div v-for="brand in BRANDS" :key="brand" class="field">
-          <label :for="`cliente-${brand}`">Cliente para {{ BRAND_NAMES[brand] }}</label>
-          <select :id="`cliente-${brand}`" class="input" :value="fuel.clientIds[brand] ?? ''" :aria-invalid="missingClient.some((plan) => plan.brand === brand)" @change="setClient(brand, $event)">
-            <option value="">Elige un cliente…</option>
-            <option v-for="client in data.clients" :key="client.id" :value="client.id">{{ client.name }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="serie-importacion">Serie</label>
-          <select id="serie-importacion" class="input" :value="fuel.seriesId" @change="setSeries">
-            <option v-for="series in data.settings.series" :key="series.id" :value="series.id">{{ series.name }}{{ series.prefix ? ` (${series.prefix}…)` : '' }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <span class="label">Impuesto</span>
-          <p v-if="tax.mode !== 'pending'" class="setup__tax">{{ taxText }} <RouterLink class="small" :to="{ name: 'settings', query: { ir: 'impuesto' } }">Cambiar</RouterLink></p>
-          <p v-else class="field__warning">Sin definir. <RouterLink :to="{ name: 'settings', query: { ir: 'impuesto' } }">Elígelo en Ajustes</RouterLink> para poder finalizar las facturas.</p>
-        </div>
-      </div>
-      <p v-if="!data.clients.length" class="field__warning">Aún no hay clientes. <RouterLink :to="{ name: 'clients' }">Crea el cliente</RouterLink> al que se facturan los albaranes.</p>
-    </section>
 
     <section v-if="!created" aria-labelledby="subir">
       <h2 id="subir" class="visually-hidden">Subir documentos</h2>
@@ -180,36 +183,47 @@ function startOver() {
       >
         <input ref="input" class="visually-hidden" type="file" multiple :accept="ACCEPT_ATTRIBUTE" :disabled="Boolean(store.progress)" @change="add(($event.target as HTMLInputElement).files)" />
         <FileUp :size="28" aria-hidden="true" />
-        <span v-if="!store.progress"><strong>Elige fotos o PDF</strong> o arrástralos aquí. JPG, PNG, HEIC o PDF; varios a la vez.</span>
+        <span v-if="!store.progress"><strong>Haz o elige fotos</strong> o arrástralas aquí. También PDF.</span>
         <span v-else role="status">
           {{ store.progress.message }} ({{ store.progress.done }} de {{ store.progress.total }})
           <progress :value="store.progress.done" :max="store.progress.total" />
         </span>
       </label>
-      <p class="small soft drop__note">La primera lectura tarda unos segundos más: se prepara el lector de texto.</p>
+      <p class="small soft drop__note">{{ store.ai ? (store.ai.url ? 'Las fotos se envían a tu lector de Cloudflare, que no las guarda.' : 'Las fotos se envían a Claude, la IA de Anthropic, para leerlas.') : 'Sin IA solo se leen albaranes impresos, no escritos a mano. Las fotos no salen de este dispositivo.' }} Mejor con luz, sin sombras y con los albaranes separados.</p>
     </section>
 
     <section v-if="!created && store.batch.length" class="review" aria-labelledby="revisar">
       <header class="review__head">
-        <h2 id="revisar">Revisa lo leído</h2>
-        <p class="soft">
-          {{ store.batch.length }} documento(s): {{ store.ready.length }} listo(s){{ blocked ? `, ${blocked} por corregir` : '' }}.
-          Lo marcado en rojo está vacío o la lectura no es segura: compáralo con la imagen.
-        </p>
-        <label v-if="blocked" class="check"><input v-model="onlyPending" type="checkbox" class="checkbox" /> Ver solo los que hay que corregir</label>
+        <div>
+          <h2 id="revisar">{{ store.batch.length === 1 ? '1 albarán' : `${store.batch.length} albaranes` }}</h2>
+          <p class="soft">{{ blocked ? (blocked === 1 ? 'Falta corregir 1.' : `Falta corregir ${blocked}.`) : 'Todo listo.' }}</p>
+        </div>
+        <div class="field">
+          <label for="mes-lote">Mes de la factura</label>
+          <select id="mes-lote" class="input" :value="store.month" @change="run(store.setMonth(($event.target as HTMLSelectElement).value))">
+            <option v-for="month in months" :key="month" :value="month">{{ monthLabel(month) }}</option>
+          </select>
+        </div>
       </header>
-      <ReceiptReview
-        v-for="receipt in shown" :key="receipt.id" :receipt="receipt" :issues="store.issues.get(receipt.id) ?? []"
-        @save="(next, touched) => save(receipt, next, touched)" @discard="discard(receipt)"
-      />
+      <datalist id="tiendas-conocidas"><option v-for="name in store.knownStations" :key="name" :value="name" /></datalist>
+      <div v-for="photo in photos" :key="photo.items[0]!.receipt.id" class="panel photo">
+        <p class="photo__name small soft">{{ photo.name }}</p>
+        <ReceiptReview
+          v-for="{ receipt, position } in photo.items" :key="receipt.id" :receipt="receipt" :position="position"
+          :issues="store.issues.get(receipt.id) ?? []" @save="(field, value) => run(store.correct(receipt.id, field, value))" @discard="discard(receipt)"
+        />
+        <button type="button" class="link-btn photo__add" @click="run(store.addFrom(photo.items.at(-1)!.receipt))">
+          <Plus :size="16" aria-hidden="true" /> Falta un albarán de esta foto
+        </button>
+      </div>
     </section>
 
     <section v-if="!created && store.batch.length" class="panel panel--body plans" aria-labelledby="facturas-previstas">
       <h2 id="facturas-previstas">Facturas que se van a crear</h2>
-      <p class="soft">Una por estación y mes. Cada albarán es una línea con su número y su total.</p>
-      <p v-if="blocked" class="field__warning">{{ blocked }} documento(s) no entran hasta que los corrijas o los descartes.</p>
+      <p class="soft">Una por tienda. Cada albarán es una línea con su número y su precio.</p>
+      <p v-if="blocked" class="field__warning">{{ blocked === 1 ? 'Un albarán no entra' : `${blocked} albaranes no entran` }} hasta corregir o quitar lo marcado en rojo.</p>
       <table v-if="store.plans.length" class="plans__table">
-        <thead><tr><th scope="col">Estación</th><th scope="col">Cliente</th><th scope="col">Mes</th><th scope="col" class="num">Albaranes</th><th scope="col" class="num">Subtotal</th><th scope="col" class="num">Impuesto</th><th scope="col" class="num">Total</th></tr></thead>
+        <thead><tr><th scope="col">Tienda</th><th scope="col">Cliente</th><th scope="col">Mes</th><th scope="col" class="num">Albaranes</th><th scope="col" class="num">Subtotal</th><th scope="col" class="num">Impuesto</th><th scope="col" class="num">Total</th></tr></thead>
         <tbody>
           <tr v-for="plan in store.plans" :key="plan.key">
             <th scope="row">{{ plan.stationName }}<span v-if="plan.appended" class="small soft"> · se añade al borrador {{ plan.invoice.number || 'existente' }}</span></th>
@@ -249,11 +263,41 @@ function startOver() {
         <button type="button" class="btn btn--quiet" @click="startOver">Importar otro lote</button>
       </div>
     </section>
+
+    <AiPanel v-if="store.loaded" />
+
+    <details class="panel setup-box" :open="needsSetup">
+      <summary>Cliente, serie e impuesto</summary>
+      <div class="setup">
+      <div class="setup__grid">
+        <div v-for="brand in BRANDS" :key="brand" class="field">
+          <label :for="`cliente-${brand}`">Cliente para {{ BRAND_NAMES[brand] }}</label>
+          <select :id="`cliente-${brand}`" class="input" :value="fuel.clientIds[brand] ?? ''" :aria-invalid="missingClient.some((plan) => plan.brand === brand)" @change="setClient(brand, $event)">
+            <option value="">Elige un cliente…</option>
+            <option v-for="client in data.clients" :key="client.id" :value="client.id">{{ client.name }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="serie-importacion">Serie</label>
+          <select id="serie-importacion" class="input" :value="fuel.seriesId" @change="setSeries">
+            <option v-for="series in data.settings.series" :key="series.id" :value="series.id">{{ series.name }}{{ series.prefix ? ` (${series.prefix}…)` : '' }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="label">Impuesto</span>
+          <p v-if="tax.mode !== 'pending'" class="setup__tax">{{ taxText }} <RouterLink class="small" :to="{ name: 'settings', query: { ir: 'impuesto' } }">Cambiar</RouterLink></p>
+          <p v-else class="field__warning">Sin definir. <RouterLink :to="{ name: 'settings', query: { ir: 'impuesto' } }">Elígelo en Ajustes</RouterLink> para poder finalizar las facturas.</p>
+        </div>
+      </div>
+      <p v-if="!data.clients.length" class="field__warning">Aún no hay clientes. <RouterLink :to="{ name: 'clients' }">Crea el cliente</RouterLink> al que se facturan los albaranes.</p>
+      </div>
+    </details>
   </div>
 </template>
 
 <style scoped>
-.setup { display: grid; gap: var(--s3); }
+.setup-box summary { padding: var(--s4) var(--s5); font-weight: var(--weight-medium); cursor: pointer; }
+.setup { display: grid; gap: var(--s3); padding: 0 var(--s5) var(--s5); }
 .setup__grid { display: grid; gap: var(--s3) var(--s4); grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); align-items: start; }
 .setup__tax { min-height: var(--control); display: flex; align-items: center; gap: var(--s2); }
 .drop {
@@ -266,7 +310,11 @@ function startOver() {
 .drop progress { display: block; width: 260px; margin-top: var(--s2); accent-color: var(--negro); }
 .drop__note { margin-top: var(--s2); }
 .review { display: grid; gap: var(--s3); }
-.review__head { display: grid; gap: var(--s1); }
+.review__head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--s3); }
+.review__head .field { width: 200px; }
+.photo > * + .receipt { border-top: 1px solid var(--border); }
+.photo__name { padding: var(--s2) var(--s4) var(--s1); overflow-wrap: anywhere; }
+.photo__add { padding: var(--s2) var(--s4) var(--s3); }
 .plans { display: grid; gap: var(--s3); }
 .plans__table { width: 100%; border-collapse: collapse; }
 .plans__table th, .plans__table td { padding: var(--s2); border-bottom: 1px solid var(--border); text-align: left; }
@@ -279,5 +327,11 @@ function startOver() {
 @media (max-width: 760px) {
   .plans__table thead { display: none; }
   .plans__table tr { display: grid; grid-template-columns: 1fr auto; }
+  /* Tienda y total arriba; cliente y número de albaranes debajo. */
+  .plans__table tbody :is(th, td) { border-bottom: 0; }
+  .plans__table tbody tr { border-bottom: 1px solid var(--border); }
+  .plans__table tbody :is(th, td):is(:nth-child(3), :nth-child(5), :nth-child(6)) { display: none; }
+  .plans__table tbody :is(th, td):is(:nth-child(2), :nth-child(4)) { order: 1; padding-top: 0; color: var(--text-soft); }
+  .plans__table tbody :is(th, td):nth-child(4)::after { content: ' alb.'; }
 }
 </style>

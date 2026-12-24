@@ -71,6 +71,12 @@ export function stationDisplayName(brand: Brand, name: string): string {
   return shown.toLocaleUpperCase('es-ES')
 }
 
+/** La marca sale del propio nombre: solo las de Shell la llevan escrita. */
+export const brandOf = (name: string): Brand => (/\bshell\b/i.test(name) ? 'SHELL' : 'DISA')
+
+/** Nombre de la tienda en la factura, con la marca deducida. */
+export const storeName = (name: string) => stationDisplayName(brandOf(name), name)
+
 /** Identifica la estación: la misma con otra grafía da la misma clave; otra marca, otra estación. */
 export const stationId = (brand: Brand, name: string) => `${brand}::${stationKey(name)}`
 
@@ -87,4 +93,47 @@ export function preferredStationName(brand: Brand, names: string[]): string {
   const accents = (text: string) => (text === fold(text) ? 0 : 1)
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || accents(b[0]) - accents(a[0]) || a[0].localeCompare(b[0], 'es'))[0]?.[0] ?? ''
+}
+
+/** Letras de diferencia entre dos textos, sin seguir contando si pasan de `limit`. */
+function distance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i]
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    previous = current
+  }
+  return previous[b.length]!
+}
+
+/**
+ * Busca `text` entre las tiendas ya usadas. Admite una letra mal leída por cada
+ * seis. Con `inside`, la tienda puede ser solo una parte del texto.
+ */
+export function matchKnownStation(
+  text: string, known: readonly string[], inside = false,
+): { name: string; exact: boolean } | null {
+  const brand = brandOf(text)
+  const words = stationKey(text).split(' ').filter(Boolean)
+  let best: { name: string; errors: number; length: number } | null = null
+  for (const name of known) {
+    const key = stationKey(name)
+    if (key.length < 4 || brandOf(name) !== brand) continue
+    const size = key.split(' ').length
+    const limit = Math.floor(key.length / 6)
+    const windows = inside
+      ? words.map((_, index) => words.slice(index, index + size)).filter((part) => part.length === size)
+      : [words]
+    for (const part of windows) {
+      const errors = distance(part.join(' '), key, limit)
+      if (errors > limit) continue
+      if (!best || errors < best.errors || (errors === best.errors && key.length > best.length)) {
+        best = { name, errors, length: key.length }
+      }
+    }
+  }
+  return best && { name: best.name, exact: best.errors === 0 }
 }

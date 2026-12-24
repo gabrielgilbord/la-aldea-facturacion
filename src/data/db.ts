@@ -6,7 +6,7 @@ import type { Client, Invoice, Issuer, Logo, Settings } from '@/domain/types'
 export type StoredInvoice = Invoice & { numberKey?: string }
 
 export interface FacturacionDB extends DBSchema {
-  config: { key: string; value: Issuer | Settings | Invoice }
+  config: { key: string; value: Issuer | Settings | Invoice | AiAccess }
   clients: { key: string; value: Client }
   logos: { key: string; value: Logo }
   invoices: { key: string; value: StoredInvoice; indexes: { numberKey: string } }
@@ -15,6 +15,9 @@ export interface FacturacionDB extends DBSchema {
   /** Archivo original de cada albarán, aparte para no cargar las imágenes al listar. */
   receiptFiles: { key: string; value: ReceiptFile }
 }
+
+/** Acceso al servicio de IA. Vive solo en este navegador: no entra en las copias de seguridad. */
+export interface AiAccess { key: string; url?: string }
 
 export interface ReceiptFile {
   /** Mismo identificador que el albarán. */

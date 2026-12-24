@@ -16,6 +16,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@expo-google-fonts/arimo": "^0.4.3",
     "@fontsource-variable/archivo": "^5.3.1",
     "@fontsource-variable/libre-baskerville": "^5.3.1",

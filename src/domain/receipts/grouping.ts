@@ -1,11 +1,12 @@
 import { newInvoice } from '../factories'
 import { newLine, newSection } from '../lines'
 import { computeTotals, isEmptyLine, type Totals } from '../totals'
+import { previousMonth } from '../stats'
 import type { Cents, Client, Invoice, Settings } from '../types'
-import { preferredStationName, stationId } from './stations'
+import { brandOf, preferredStationName, stationId } from './stations'
 import type { Brand, Receipt } from './types'
 
-/** Una factura por estación y mes: todos los albaranes de ese mes van como líneas. */
+/** Una factura por tienda y mes: todos los albaranes de ese mes van como líneas. */
 export interface InvoicePlan {
   key: string
   brand: Brand
@@ -33,8 +34,7 @@ export interface PlanContext {
   storedReceipts: readonly Receipt[]
 }
 
-export const planKey = (brand: Brand, station: string, date: string) =>
-  `${stationId(brand, station)}::${date.slice(0, 7)}`
+export const planKey = (station: string, month: string) => `${stationId(brandOf(station), station)}::${month}`
 
 /** Último día del mes: la fecha de una factura mensual. */
 export function lastDayOfMonth(month: string): string {
@@ -43,35 +43,38 @@ export function lastDayOfMonth(month: string): string {
   return `${month}-${String(day).padStart(2, '0')}`
 }
 
-const byDateAndNumber = (a: Receipt, b: Receipt) =>
-  a.data.date.localeCompare(b.data.date)
-  || a.data.number.localeCompare(b.data.number, 'es', { numeric: true })
+/** Mes que se propone: los primeros días se suele facturar el anterior. */
+export function defaultMonth(today: string): string {
+  const month = today.slice(0, 7)
+  return Number(today.slice(8)) <= 10 ? previousMonth(month) : month
+}
+
+const byNumber = (a: Receipt, b: Receipt) =>
+  a.data.number.localeCompare(b.data.number, 'es', { numeric: true })
 
 /**
  * Agrupa los albaranes listos para facturar. Solo recibe albaranes revisados:
- * con marca, estación, fecha, número y total. La línea de la factura es
+ * con tienda, número y precio. La línea de la factura es
  * «ALBARÁN número» con el total del albarán, como las que se escriben a mano.
  */
 export function planInvoices(receipts: readonly Receipt[], context: PlanContext): InvoicePlan[] {
   const { settings, clients, invoices, storedReceipts } = context
   const groups = new Map<string, Receipt[]>()
   for (const receipt of receipts) {
-    const { brand, station, date } = receipt.data
-    if (!brand) throw new Error(`El albarán ${receipt.data.number} no tiene marca.`)
-    const key = planKey(brand, station, date)
+    const key = planKey(receipt.data.station, receipt.data.month)
     groups.set(key, [...(groups.get(key) ?? []), receipt])
   }
 
   const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]))
   const plans: InvoicePlan[] = []
   for (const [key, members] of groups) {
-    const sorted = [...members].sort(byDateAndNumber)
-    const { brand, date } = sorted[0]!.data as { brand: Brand; date: string }
-    const month = date.slice(0, 7)
+    const sorted = [...members].sort(byNumber)
+    const { station, month } = sorted[0]!.data
+    const brand = brandOf(station)
 
     // Un borrador de una importación anterior para la misma estación y mes recibe las líneas nuevas.
     const previous = storedReceipts.filter((item) =>
-      item.invoiceId && item.data.brand && planKey(item.data.brand, item.data.station, item.data.date) === key
+      item.invoiceId && planKey(item.data.station, item.data.month) === key
       && invoiceById.get(item.invoiceId)?.status === 'draft')
     const existing = previous.length ? invoiceById.get(previous[0]!.invoiceId!)! : null
 

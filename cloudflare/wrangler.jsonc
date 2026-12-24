@@ -1,0 +1,13 @@
+{
+  // Servicio que lee las fotos de albaranes con la IA gratuita de Cloudflare.
+  // Publicar: npx wrangler deploy -c cloudflare/wrangler.jsonc
+  // Contraseña: npx wrangler secret put CLAVE -c cloudflare/wrangler.jsonc
+  "name": "la-aldea-albaranes",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "ai": { "binding": "AI", "remote": true },
+  // Sin registros: las fotos y lo leído no se guardan en ningún sitio.
+  "observability": { "enabled": false },
+  "send_metrics": false
+}
